@@ -1,0 +1,175 @@
+// Urlaubsplaner – Zwischenserver für Cloudflare Workers
+// Leitet Suchen an SerpApi weiter, damit der API-Schlüssel nicht im öffentlichen Code steht.
+// Einrichtung: siehe ../SETUP.md
+//
+// Benötigte Einstellungen im Worker (Settings → Variables and Secrets):
+//   SERPAPI_KEY     (Secret)  dein Schlüssel von serpapi.com
+//   ALLOWED_ORIGIN  (Text)    optional, Standard: https://lassehangbers-cyber.github.io
+
+const DEFAULT_ORIGIN = "https://lassehangbers-cyber.github.io";
+const CACHE_SECONDS = 6 * 60 * 60; // gleiche Suche 6 Stunden lang aus dem Zwischenspeicher, spart Suchen
+
+const IATA = /^[A-Z]{3}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export default {
+  async fetch(request, env, ctx) {
+    const allowed = (env.ALLOWED_ORIGIN || DEFAULT_ORIGIN).split(",").map(s => s.trim());
+    const origin = request.headers.get("Origin") || "";
+    const cors = {
+      "Access-Control-Allow-Origin": allowed.includes(origin) ? origin : allowed[0],
+      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Vary": "Origin",
+    };
+    if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+    if (origin && !allowed.includes(origin)) return json({ error: "Diese Seite darf den Server nicht nutzen." }, 403, cors);
+    if (!env.SERPAPI_KEY) return json({ error: "SERPAPI_KEY fehlt in den Worker-Einstellungen." }, 500, cors);
+
+    const url = new URL(request.url);
+    const p = url.searchParams;
+    let params;
+    try {
+      if (url.pathname === "/flights") params = flightParams(p);
+      else if (url.pathname === "/hotels") params = hotelParams(p);
+      else if (url.pathname === "/ping") return json({ ok: true }, 200, cors);
+      else return json({ error: "Unbekannter Pfad." }, 404, cors);
+    } catch (e) {
+      return json({ error: e.message }, 400, cors);
+    }
+
+    // Zwischenspeicher: gleiche Anfrage → gleiche Antwort, ohne neue SerpApi-Suche
+    const cache = caches.default;
+    const cacheKey = new Request(url.origin + url.pathname + "?" + new URLSearchParams(params).toString());
+    const fresh = p.get("fresh") === "1";
+    if (!fresh) {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const body = await hit.text();
+        return new Response(body, { headers: { ...cors, "Content-Type": "application/json", "X-Cache": "HIT" } });
+      }
+    }
+
+    const api = new URL("https://serpapi.com/search.json");
+    Object.entries(params).forEach(([k, v]) => api.searchParams.set(k, v));
+    api.searchParams.set("api_key", env.SERPAPI_KEY);
+
+    const res = await fetch(api.toString());
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      return json({ error: data.error || `SerpApi antwortet mit Status ${res.status}.` }, 502, cors);
+    }
+    const slim = url.pathname === "/flights" ? slimFlights(data) : slimHotels(data);
+    const body = JSON.stringify({ ...slim, fetchedAt: new Date().toISOString() });
+    const out = new Response(body, {
+      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
+    });
+    ctx.waitUntil(cache.put(cacheKey, out.clone()));
+    return new Response(body, { headers: { ...cors, "Content-Type": "application/json", "X-Cache": "MISS" } });
+  },
+};
+
+function json(obj, status, headers) {
+  return new Response(JSON.stringify(obj), { status, headers: { ...headers, "Content-Type": "application/json" } });
+}
+
+function need(p, name, re, label) {
+  let v = (p.get(name) || "").trim();
+  if (re === IATA) v = v.toUpperCase();
+  if (!re.test(v)) throw new Error(`Ungültiger Wert für ${label}.`);
+  return v;
+}
+function adults(p) {
+  const n = parseInt(p.get("adults") || "1", 10);
+  if (!(n >= 1 && n <= 9)) throw new Error("Anzahl Reisende muss zwischen 1 und 9 liegen.");
+  return String(n);
+}
+
+function flightParams(p) {
+  const out = need(p, "out", DATE, "Hinflug-Datum");
+  const ret = need(p, "ret", DATE, "Rückflug-Datum");
+  if (ret <= out) throw new Error("Rückflug muss nach dem Hinflug liegen.");
+  const q = {
+    engine: "google_flights",
+    departure_id: need(p, "from", IATA, "Abflughafen"),
+    arrival_id: need(p, "to", IATA, "Zielflughafen"),
+    outbound_date: out,
+    return_date: ret,
+    type: "1",
+    adults: adults(p),
+    currency: "EUR",
+    hl: "de",
+    gl: "de",
+  };
+  // Rückflüge zu einem gewählten Hinflug
+  const token = p.get("departure_token");
+  if (token) {
+    if (token.length > 4000) throw new Error("Token zu lang.");
+    q.departure_token = token;
+  }
+  return q;
+}
+
+function hotelParams(p) {
+  const qtext = (p.get("q") || "").trim();
+  if (!qtext || qtext.length > 120) throw new Error("Bitte einen Ort für die Unterkunft angeben.");
+  const ci = need(p, "in", DATE, "Anreise");
+  const co = need(p, "out", DATE, "Abreise");
+  if (co <= ci) throw new Error("Abreise muss nach der Anreise liegen.");
+  const q = {
+    engine: "google_hotels",
+    q: qtext,
+    check_in_date: ci,
+    check_out_date: co,
+    adults: adults(p),
+    currency: "EUR",
+    hl: "de",
+    gl: "de",
+  };
+  const sort = p.get("sort");
+  if (["3", "8", "13"].includes(sort)) q.sort_by = sort;
+  return q;
+}
+
+function slimFlights(d) {
+  const map = (o, best) => ({
+    best,
+    price: o.price ?? null,
+    total_duration: o.total_duration ?? null,
+    airline_logo: o.airline_logo || (o.flights?.[0]?.airline_logo ?? ""),
+    departure_token: o.departure_token || "",
+    layovers: (o.layovers || []).map(l => ({ name: l.name, id: l.id, duration: l.duration })),
+    legs: (o.flights || []).map(f => ({
+      from: f.departure_airport?.id, from_name: f.departure_airport?.name, dep: f.departure_airport?.time,
+      to: f.arrival_airport?.id, to_name: f.arrival_airport?.name, arr: f.arrival_airport?.time,
+      airline: f.airline, logo: f.airline_logo, number: f.flight_number, duration: f.duration,
+      extensions: (f.extensions || []).slice(0, 4),
+    })),
+  });
+  return {
+    url: d.search_metadata?.google_flights_url || "",
+    insights: d.price_insights ? { lowest: d.price_insights.lowest_price, level: d.price_insights.price_level, range: d.price_insights.typical_price_range } : null,
+    offers: [...(d.best_flights || []).map(o => map(o, true)), ...(d.other_flights || []).map(o => map(o, false))].slice(0, 30),
+  };
+}
+
+function slimHotels(d) {
+  return {
+    url: d.search_metadata?.google_hotels_url || "",
+    offers: (d.properties || []).slice(0, 30).map(h => ({
+      name: h.name,
+      type: h.type,
+      link: h.link || "",
+      description: h.description || "",
+      image: h.images?.[0]?.thumbnail || h.images?.[0]?.original_image || "",
+      images: (h.images || []).slice(0, 5).map(i => i.thumbnail || i.original_image).filter(Boolean),
+      per_night: h.rate_per_night?.extracted_lowest ?? null,
+      total: h.total_rate?.extracted_lowest ?? null,
+      rating: h.overall_rating ?? null,
+      reviews: h.reviews ?? null,
+      stars: h.extracted_hotel_class ?? null,
+      amenities: (h.amenities || []).slice(0, 8),
+      gps: h.gps_coordinates || null,
+      token: h.property_token || "",
+    })),
+  };
+}
