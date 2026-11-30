@@ -7,6 +7,13 @@
 //   /hotels   ?q=Ort&in=JJJJ-MM-TT&out=JJJJ-MM-TT&adults=1..9[&sort=3|8|13]
 //   /explore  ?from=DUS&month=0..12&duration=1|2|3&adults=1..9   (Reiseziele ab einem Flughafen)
 //   /places   ?q=Suchtext&kind=aktivitaeten|parken|transfer      (Orte aus Google Maps)
+//   /offers   Preisvergleich der Anbieter für EIN gewähltes Angebot:
+//             ?kind=hotel&token=property_token&q=Hotelname+Ort&in=…&out=…&adults=…        (1 Suche)
+//             ?kind=flight&from&to&out&ret&adults&booking_token=…                         (1 Suche)
+//             ?kind=flight&from&to&out&ret&adults&departure_token=…  (2 Suchen: Rückflüge, dann
+//                                                     Buchungsoptionen zum ersten Rückflug)
+//             Antwort: { fetchedAt, options:[{provider, price, perNight, url, logo, official}] },
+//             nach Preis sortiert, max. 15. url ist "" wenn Google nur einen POST-Link liefert.
 //   /ping     Verbindungstest, keine Suche
 //   Optional bei allen Suchen: &fresh=1 umgeht den Zwischenspeicher.
 //
@@ -42,6 +49,7 @@ export default {
       else if (url.pathname === "/hotels") params = hotelParams(p);
       else if (url.pathname === "/explore") params = exploreParams(p);
       else if (url.pathname === "/places") params = placesParams(p);
+      else if (url.pathname === "/offers") params = offersParams(p);
       else if (url.pathname === "/ping") return json({ ok: true }, 200, cors);
       else return json({ error: "Unbekannter Pfad." }, 404, cors);
     } catch (e) {
@@ -60,26 +68,30 @@ export default {
       }
     }
 
-    const api = new URL("https://serpapi.com/search.json");
-    Object.entries(params).forEach(([k, v]) => api.searchParams.set(k, v));
-    api.searchParams.set("api_key", env.SERPAPI_KEY);
+    // /offers (Flug) mit nur departure_token: erst Rückflüge holen, deren booking_token nehmen (= 2 Suchen)
+    let searchParams = params;
+    if (url.pathname === "/offers" && params.departure_token) {
+      const step = await serp(params, env);
+      if (step.fail) return failResponse(step, url.pathname, cors);
+      const list = [...(step.data.best_flights || []), ...(step.data.other_flights || [])];
+      const bt = list.find(o => o && o.booking_token)?.booking_token;
+      if (!bt) return json({ error: "Dazu hat Google keine Ergebnisse gefunden. Probier andere Daten oder einen anderen Ort." }, 404, cors);
+      const { departure_token, ...rest } = params;
+      searchParams = { ...rest, booking_token: bt };
+    }
 
-    let res;
-    try {
-      res = await fetch(api.toString());
-    } catch (e) {
-      return json({ error: "Die Suche (SerpApi) ist gerade nicht erreichbar. Bitte später nochmal versuchen." }, 502, cors);
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.error) {
-      return json({ error: data.error || `SerpApi antwortet mit Status ${res.status}.` }, 502, cors);
-    }
-    const slimmer = { "/flights": slimFlights, "/hotels": slimHotels, "/explore": slimExplore, "/places": slimPlaces }[url.pathname];
+    const r = await serp(searchParams, env);
+    if (r.fail) return failResponse(r, url.pathname, cors);
+    const data = r.data;
+    const slimmer = { "/flights": slimFlights, "/hotels": slimHotels, "/explore": slimExplore, "/places": slimPlaces, "/offers": slimOffers }[url.pathname];
     let slim;
     try {
       slim = slimmer(data);
     } catch (e) {
       return json({ error: "Die Antwort der Suche (SerpApi) war unerwartet aufgebaut. Bitte später nochmal versuchen." }, 502, cors);
+    }
+    if (url.pathname === "/offers" && !slim.options.length) {
+      return json({ error: "Dazu hat Google keine Ergebnisse gefunden. Probier andere Daten oder einen anderen Ort." }, 404, cors);
     }
     const body = JSON.stringify({ ...slim, fetchedAt: new Date().toISOString() });
     const out = new Response(body, {
@@ -89,6 +101,39 @@ export default {
     return new Response(body, { headers: { ...cors, "Content-Type": "application/json", "X-Cache": "MISS" } });
   },
 };
+
+// Eine SerpApi-Suche. Liefert { data } oder { fail, status, error }.
+async function serp(params, env) {
+  const api = new URL("https://serpapi.com/search.json");
+  // "kind" ist nur für den Worker (Zwischenspeicher-Schlüssel), nicht für SerpApi
+  Object.entries(params).forEach(([k, v]) => { if (k !== "kind") api.searchParams.set(k, v); });
+  api.searchParams.set("api_key", env.SERPAPI_KEY);
+  let res;
+  try {
+    res = await fetch(api.toString());
+  } catch (e) {
+    return { fail: true, unreachable: true };
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) return { fail: true, status: res.status, error: data.error };
+  return { data };
+}
+
+function failResponse(r, pathname, cors) {
+  if (r.unreachable) return json({ error: "Die Suche (SerpApi) ist gerade nicht erreichbar. Bitte später nochmal versuchen." }, 502, cors);
+  const data = { error: r.error };
+  const res = { status: r.status };
+  {
+      // Google liefert für manche Abflughäfen keine Ergebnisse (z. B. bei „Ziele entdecken“ ab kleineren Flughäfen)
+      if (/empty results|hasn't returned any results/i.test(String(data.error || ""))) {
+        const msg = pathname === "/explore"
+          ? "Für diesen Abflughafen hat Google keine Reiseziel-Ideen. Probier einen größeren Flughafen in der Nähe, z. B. FRA, CGN oder AMS."
+          : "Dazu hat Google keine Ergebnisse gefunden. Probier andere Daten oder einen anderen Ort.";
+        return json({ error: msg }, 404, cors);
+      }
+      return json({ error: data.error || `SerpApi antwortet mit Status ${res.status}.` }, 502, cors);
+  }
+}
 
 function json(obj, status, headers) {
   return new Response(JSON.stringify(obj), { status, headers: { ...headers, "Content-Type": "application/json" } });
@@ -190,6 +235,86 @@ function placesParams(p) {
   };
 }
 
+// Preisvergleich für ein gewähltes Hotel (property_token) oder einen gewählten Flug (booking_token / departure_token)
+function offersParams(p) {
+  const kind = p.get("kind");
+  const tok = name => {
+    const t = (p.get(name) || "").trim();
+    if (t.length > 4000) throw new Error("Token zu lang.");
+    return t;
+  };
+  if (kind === "hotel") {
+    const token = tok("token");
+    if (!token) throw new Error("Token für die Unterkunft fehlt.");
+    const qtext = (p.get("q") || "").trim();
+    if (qtext.length < 2 || qtext.length > 120) throw new Error("Bitte einen Suchbegriff mit 2 bis 120 Zeichen angeben.");
+    const ci = need(p, "in", DATE, "Anreise");
+    const co = need(p, "out", DATE, "Abreise");
+    if (co <= ci) throw new Error("Abreise muss nach der Anreise liegen.");
+    return {
+      engine: "google_hotels", kind: "hotel", q: qtext, check_in_date: ci, check_out_date: co,
+      adults: adults(p), property_token: token, currency: "EUR", hl: "de", gl: "de",
+    };
+  }
+  if (kind === "flight") {
+    const q = flightParams(new URLSearchParams([...p].filter(([k]) => k !== "departure_token")));
+    const bt = tok("booking_token");
+    const dt = tok("departure_token");
+    if (bt) q.booking_token = bt;          // 1 Suche
+    else if (dt) q.departure_token = dt;   // 2 Suchen (Rückflüge, dann Buchungsoptionen)
+    else throw new Error("booking_token oder departure_token fehlt.");
+    q.kind = "flight";
+    return q;
+  }
+  throw new Error("Unbekannte Art des Preisvergleichs.");
+}
+
+// Nur echte GET-Links durchreichen; Google-Weiterleitungen per POST kann der Browser nicht als Link öffnen
+function getLink(u, postData) {
+  if (postData || typeof u !== "string" || !/^https:\/\//i.test(u)) return "";
+  return u;
+}
+
+function slimOffers(d) {
+  let options;
+  if (Array.isArray(d.booking_options)) {
+    options = d.booking_options.map(b => {
+      const t = b.together || {};
+      let price = num(t.price);
+      // Getrennte Tickets: Preis aus Hin- und Rückflug zusammensetzen, falls nötig
+      if (price == null && b.separate_tickets && b.departing && b.returning) {
+        const a = num(b.departing.price), c = num(b.returning.price);
+        price = a != null && c != null ? a + c : null;
+      }
+      return {
+        provider: t.book_with || b.departing?.book_with || "",
+        price,
+        perNight: null,
+        url: getLink(t.booking_request?.url, t.booking_request?.post_data),
+        logo: (t.airline_logos || [])[0] || "",
+        official: t.airline === true,
+      };
+    });
+  } else {
+    const list = [...(d.featured_prices || []), ...(d.prices || [])];
+    const seen = new Set();
+    options = list.map(x => ({
+      provider: x.source || "",
+      price: num(x.total_rate?.extracted_lowest ?? x.rate_per_night?.extracted_lowest),
+      perNight: num(x.rate_per_night?.extracted_lowest),
+      url: getLink(x.link, null),
+      logo: x.logo || "",
+      official: x.official === true,
+    })).filter(o => {
+      const k = o.provider + "|" + o.price;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+  return { options: options.filter(o => o.price != null).sort((a, b) => a.price - b.price).slice(0, 15) };
+}
+
 // Preis kann als Zahl oder als Text ("123 €") kommen
 function num(v) {
   if (typeof v === "number" && isFinite(v)) return v;
@@ -246,6 +371,7 @@ function slimFlights(d) {
     total_duration: o.total_duration ?? null,
     airline_logo: o.airline_logo || (o.flights?.[0]?.airline_logo ?? ""),
     departure_token: o.departure_token || "",
+    booking_token: o.booking_token || "",
     layovers: (o.layovers || []).map(l => ({ name: l.name, id: l.id, duration: l.duration })),
     legs: (o.flights || []).map(f => ({
       from: f.departure_airport?.id, from_name: f.departure_airport?.name, dep: f.departure_airport?.time,
