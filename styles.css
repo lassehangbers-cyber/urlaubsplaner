@@ -170,9 +170,12 @@ input[type=range]{accent-color:var(--accent);min-height:0;padding:0;border:0;bac
 .bubble svg{width:26px;height:26px}
 
 /* Startseite */
-.trips{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
-.trip{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:0;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;text-align:left;font:inherit;color:inherit;transition:border-color .15s}
-.trip:hover{border-color:var(--accent)}
+.trips{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px;align-items:start}
+.trip{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;min-width:0;transition:border-color .15s}
+.trip:hover{border-color:var(--accent-line)}
+.trip-main{display:flex;flex-direction:column;width:100%;padding:0;border:0;background:none;cursor:pointer;text-align:left;font:inherit;color:inherit}
+.trip-main:hover .title{color:var(--accent-dark)}
+.trip-main:focus-visible{outline-offset:-3px;border-radius:var(--radius) var(--radius) 0 0}
 .trip .art{height:104px}
 .trip .body{padding:16px 18px 18px;display:grid;gap:10px}
 .trip .title{font-size:1.2rem;font-weight:700;line-height:1.25}
@@ -191,6 +194,73 @@ input[type=range]{accent-color:var(--accent);min-height:0;padding:0;border:0;bac
 .emptystate .body{padding:24px 20px 28px;display:grid;gap:12px;justify-items:center}
 .emptystate p{max-width:44ch;color:var(--muted)}
 .emptystate .btn{margin-top:4px}
+
+/* Startseite: beste Angebote je Reise */
+.deals{border-top:1px solid var(--line);background:var(--surface-2);padding:14px 16px 16px;display:grid;gap:12px}
+.dealhead .eyebrow{display:inline-flex;align-items:center;gap:6px;color:var(--accent-dark)}
+.dealhead svg{width:15px;height:15px}
+.deallist{display:grid;gap:10px}
+.deal{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px;display:grid;grid-template-columns:48px 1fr auto;gap:8px 12px;align-items:center}
+.deal .thumb{width:48px;height:48px;border-radius:10px;background:var(--surface-2);display:grid;place-items:center;overflow:hidden;color:var(--accent-dark)}
+.deal .thumb svg{width:22px;height:22px}
+.deal .thumb img{width:100%;height:100%;object-fit:cover}
+.deal .thumb.logo img{width:32px;height:32px;object-fit:contain}
+.deal .info{display:grid;gap:1px;min-width:0}
+.deal .info .eyebrow{font-size:.68rem}
+.deal .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.deal .rt{display:inline-flex;align-items:center;gap:3px;color:var(--ink);font-weight:600}
+.deal .rt svg{width:13px;height:13px;color:var(--sun)}
+.deal .price{display:grid;text-align:right;line-height:1.25}
+.deal .price b{font-size:1.15rem;white-space:nowrap}
+.deal .price .tiny{max-width:12ch;justify-self:end}
+.deal .actions{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.deal.none{grid-template-columns:48px 1fr;background:transparent;border-style:dashed}
+.deal.none .actions{display:flex}
+.dealempty{display:grid;gap:10px;justify-items:start}
+.dealfoot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.skel.sm{height:118px;border-radius:var(--radius-sm)}
+
+/* Startseite: Inspiration */
+.exctl{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px;display:grid;gap:14px;grid-template-columns:1fr 1fr}
+.exctl .durs,.exctl .go{grid-column:1/-1}
+.exctl .durs{display:grid;gap:6px}
+.exctl .lbl{font-size:.9rem;color:var(--muted);font-weight:500}
+.exctl .durs .row{gap:8px}
+.exctl .go{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+@media (min-width:860px){.exctl{grid-template-columns:110px 220px 1fr auto;align-items:end}.exctl .durs,.exctl .go{grid-column:auto}.exctl .go{flex-direction:column;align-items:stretch;gap:4px;text-align:center}}
+.dests{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:16px}
+.dest{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.dest .img{aspect-ratio:16/10;background:var(--accent-soft);position:relative;overflow:hidden}
+.dest .img img{width:100%;height:100%;object-fit:cover}
+.dest .img .art{width:100%;height:100%}
+.dest .code{position:absolute;right:10px;top:10px;background:rgb(255 255 255 / .92);color:var(--ink);font-size:.78rem;font-weight:700;letter-spacing:.06em;padding:3px 9px;border-radius:99px}
+.dest .body{padding:14px 16px 16px;display:flex;flex-direction:column;gap:6px;flex:1}
+.dest h3{font-size:1.15rem}
+.dest .priceline{display:flex;align-items:baseline;gap:6px}
+.dest .priceline .p{font-size:1.6rem;font-weight:700;color:var(--accent-dark)}
+.ln{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ln svg{width:15px;height:15px;color:var(--accent-dark)}
+.dest .actions{margin-top:auto;padding-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.dest .actions .btn{padding-inline:10px;font-size:.9rem}
+
+/* Startseite: Datensicherung (kompakt) */
+.backup{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;border:1px dashed var(--line-strong);border-radius:var(--radius)}
+.backup h3{font-size:.95rem}
+
+/* Aktivitäten */
+.ac .body .ln{align-items:flex-start}
+.ac .body .ln svg{margin-top:3px}
+.ac .actions{margin-top:auto;padding-top:6px}
+
+/* Anbieter (Parken, Transfer) */
+.provs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:12px}
+.prov{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px;display:grid;grid-template-columns:48px 1fr;gap:12px 14px;align-items:start;text-decoration:none;color:inherit;transition:border-color .15s}
+.prov:hover{border-color:var(--accent)}
+.prov .bubble{width:48px;height:48px}
+.prov .bubble svg{width:22px;height:22px}
+.prov .body{display:grid;gap:2px;min-width:0}
+.prov .btn{grid-column:1/-1;width:100%}
+.prov:hover .btn{background:var(--accent-dark);border-color:var(--accent-dark)}
 
 /* Flugangebote */
 .flights{display:grid;gap:12px}

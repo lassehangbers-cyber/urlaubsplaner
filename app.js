@@ -40,7 +40,12 @@ const ICON={
   info:svgIcon('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'),
   trash:svgIcon('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
   clock:svgIcon('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
-  server:svgIcon('<rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>')
+  server:svgIcon('<rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>'),
+  pin:svgIcon('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0114 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'),
+  car:svgIcon('<path d="M4 16.5V12l2.2-5h11.6L20 12v4.5z"/><path d="M4 12h16"/><path d="M6 16.5V19M18 16.5V19"/><circle cx="8" cy="14.2" r=".6"/><circle cx="16" cy="14.2" r=".6"/>'),
+  route:svgIcon('<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7.5a3 3 0 000-6h-7a3 3 0 010-6H16"/>'),
+  globe:svgIcon('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>'),
+  spark:svgIcon('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>')
 };
 /* Kleines App-Logo für die Kopfleiste */
 const BRAND='<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="9" fill="#1D9E75"/><circle cx="23" cy="9" r="3.5" fill="#F6C453"/><path d="M6 19l5-.5 4.5-6.5 2 .5-2.5 6 5-.5 2-2.5 1.5.5-1 3.5 1 3.5-1.5.5-2-2.5-5-.5 2.5 6-2 .5-4.5-6.5-5-.5z" fill="#fff"/></svg>';
@@ -101,6 +106,11 @@ const dur=m=>m==null?"":`${Math.floor(m/60)} Std. ${String(m%60).padStart(2,"0")
 const timeAgo=iso=>{const m=Math.round((Date.now()-Date.parse(iso))/60000);return m<1?"gerade eben":m<60?`vor ${m} Min.`:m<1440?`vor ${Math.round(m/60)} Std.`:`vor ${Math.round(m/1440)} Tagen`;};
 const persons=n=>`${n} ${n===1?"Person":"Personen"}`;
 const pct=(a,b)=>b?Math.min(100,a/b*100):0;
+const addDays=(iso,n)=>{const d=new Date(iso+"T00:00:00Z");if(isNaN(d))return "";d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+const isNum=v=>v!=null&&v!==""&&Number.isFinite(+v);
+const rateTxt=r=>esc(String(r).replace(".",","));
+/* „Stand vor …“, nur wenn der Zeitstempel lesbar ist */
+const stand=iso=>iso&&!isNaN(Date.parse(iso))?`Stand ${timeAgo(iso)}`:"";
 
 /* ---------- Speicher ---------- */
 const KEY="urlaubsplaner.v1";
@@ -110,10 +120,14 @@ function load(){try{const d=JSON.parse(localStorage.getItem(KEY)||"null");if(d&&
   const ids=new Set();
   d.trips=d.trips.map(raw=>{const t=cleanTrip(raw);if(!t||ids.has(t.id))return null;ids.add(t.id);if(raw.results&&typeof raw.results==="object")t.results=raw.results;return t;}).filter(Boolean);
   DB=d;DB.settings=d.settings&&typeof d.settings==="object"?d.settings:{};
-  if(typeof DB.settings.api!=="string"||!/^https:\/\//.test(DB.settings.api))delete DB.settings.api;}}catch(e){}}
+  if(typeof DB.settings.api!=="string"||!/^https:\/\//.test(DB.settings.api))delete DB.settings.api;
+  if(!/^[A-Z]{3}$/.test(DB.settings.home||""))delete DB.settings.home;
+  if(![0,1,2,3,4,5,6,7,8,9,10,11,12].includes(DB.settings.exMonth))delete DB.settings.exMonth;
+  if(![1,2,3].includes(DB.settings.exDur))delete DB.settings.exDur;
+  const ex=DB.explore;if(!ex||typeof ex!=="object"||typeof ex.key!=="string"||!ex.data||!Array.isArray(ex.data.destinations))delete DB.explore;}}catch(e){}}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(DB));}catch(e){
   // Speicher voll: zuerst zwischengespeicherte Suchergebnisse verwerfen
-  DB.trips.forEach(t=>delete t.results);try{localStorage.setItem(KEY,JSON.stringify(DB));}catch(e2){toast("Speichern im Browser hat nicht geklappt. Exportiere deine Daten zur Sicherheit.");}}}
+  DB.trips.forEach(t=>delete t.results);delete DB.explore;try{localStorage.setItem(KEY,JSON.stringify(DB));}catch(e2){toast("Speichern im Browser hat nicht geklappt. Exportiere deine Daten zur Sicherheit.");}}}
 const trip=id=>DB.trips.find(t=>t.id===id);
 const apiBase=()=>(DB.settings.api||window.URLAUB_API||"").replace(/\/+$/,"");
 
@@ -149,6 +163,17 @@ function searchLinks(t,k){
   }
   return[];
 }
+/* Kurzbeschreibung und Symbol je Anbieter (Parken, Transfer) */
+const PROV={
+  "Parkplätze vergleichen":["search","Sucht Parkangebote für deine Reisedaten"],
+  "Offizielles Flughafen-Parken":["parken","Parkhäuser direkt am Terminal, kurze Wege"],
+  "Parkos":["car","Vergleicht Parkplätze am Flughafen"],
+  "Holiday Extras":["car","Parken, Hotels und Lounges am Flughafen"],
+  "Route in Google Maps":["pin","ÖPNV-Verbindung zur Unterkunft"],
+  "Rome2Rio":["route","Bus, Bahn, Taxi und Fähre im Vergleich"],
+  "Shuttle & Taxi":["transfer","Transfers zum Festpreis finden"],
+  "Mietwagen":["car","Mietwagen am Zielflughafen vergleichen"]
+};
 
 /* ---------- Budget ---------- */
 function partCost(t,k){
@@ -171,24 +196,34 @@ const activeParts=t=>PARTS.filter(p=>p.k!=="parken"||t.car);
 const total=t=>activeParts(t).reduce((s,p)=>s+partCost(t,p.k),0);
 
 /* ---------- Live-Suche ---------- */
-function searchKey(t,k){return k==="flug"?[t.from,t.to,t.start,t.end,t.pax].join("|"):[place(t),t.start,t.end,t.pax].join("|");}
+function searchKey(t,k){
+  if(k==="flug")return [t.from,t.to,t.start,t.end,t.pax].join("|");
+  if(k==="aktivitaeten")return place(t);
+  return [place(t),t.start,t.end,t.pax].join("|");
+}
+const ENDPOINT={flug:"flights",unterkunft:"hotels",aktivitaeten:"places"};
+// Kostet 1 von 250 Suchen im Monat. Darf deshalb nur nach einem Klick laufen, nie beim Laden der Seite.
 async function liveSearch(t,k,fresh){
-  const base=apiBase();
+  if(!t||!ENDPOINT[k])return;
+  const base=apiBase(),key=searchKey(t,k);
   const state=(UI.search[t.id+k]={loading:true});
   render();
   try{
     let data;
-    if(!base){await new Promise(r=>setTimeout(r,500));data=k==="flug"?demoFlights(t):demoHotels(t);data.demo=true;}
+    if(!base){await new Promise(r=>setTimeout(r,500));data=k==="flug"?demoFlights(t):k==="unterkunft"?demoHotels(t):demoActivities(t);data.demo=true;}
     else{
-      const qs=k==="flug"
-        ?`from=${t.from}&to=${t.to}&out=${t.start}&ret=${t.end}&adults=${Math.min(9,t.pax)}`
-        :`q=${enc(place(t))}&in=${t.start}&out=${t.end}&adults=${Math.min(9,t.pax)}`;
-      const res=await fetch(`${base}/${k==="flug"?"flights":"hotels"}?${qs}${fresh?"&fresh=1":""}`);
+      const P=Math.min(9,t.pax);
+      const qs=k==="flug"?`from=${t.from}&to=${t.to}&out=${t.start}&ret=${t.end}&adults=${P}`
+        :k==="unterkunft"?`q=${enc(place(t))}&in=${t.start}&out=${t.end}&adults=${P}`
+        :`q=${enc("Sehenswürdigkeiten und Aktivitäten in "+place(t))}&kind=aktivitaeten`;
+      const res=await fetch(`${base}/${ENDPOINT[k]}?${qs}${fresh?"&fresh=1":""}`);
       data=await res.json().catch(()=>({error:"Antwort des Servers war unlesbar."}));
-      if(!res.ok||data.error)throw new Error(data.error||`Server antwortet mit Status ${res.status}.`);
+      if(!res.ok||!data||data.error)throw new Error((data&&data.error)||`Server antwortet mit Status ${res.status}.`);
+      if(!Array.isArray(k==="aktivitaeten"?data.places:data.offers))throw new Error("Die Antwort des Servers enthielt keine Angebote.");
     }
+    if(!data.fetchedAt)data.fetchedAt=new Date().toISOString();
     t.results=t.results||{};
-    t.results[k]={key:searchKey(t,k),data};
+    t.results[k]={key,data};
     state.loading=false;save();
   }catch(e){state.loading=false;state.error=e.message==="Failed to fetch"?"Der Server ist nicht erreichbar. Prüfe die Adresse unter Einstellungen.":e.message;}
   render();
@@ -218,9 +253,72 @@ function demoHotels(t){
   return {url:searchLinks(t,"unterkunft")[2][1],offers:list.map(([name,type,stars,rating,reviews,pn,am],i)=>({name,type,stars,rating,reviews,per_night:pn,total:pn*n,amenities:am,
     description:`Beispielangebot in ${d}`,link:"",image:demoImg(i,name),images:[demoImg(i,name),demoImg(i+3,name)]}))};
 }
+function demoActivities(t){
+  const list=[["Altstadt-Rundgang","Stadtführung",4.7,1840],["Bootstour entlang der Küste","Bootstour",4.6,920],["Kathedrale","Sehenswürdigkeit",4.8,15320],
+    ["Markthalle","Markt",4.4,3110],["Aussichtspunkt am Leuchtturm","Aussichtspunkt",4.5,2270],["Wasserpark","Freizeitpark",3.9,4050]];
+  return {places:list.map(([name,type,rating,reviews],i)=>({name,type,rating,reviews,address:`Beispieladresse ${i+1}`,image:demoImg(i+2,name),website:"",placeId:"demo"+i,gps:null}))};
+}
+
+/* ---------- Inspiration: günstige Ziele ab dem Heimatflughafen ---------- */
+const MONTHS=["Januar","Februar","März","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember"];
+const EX_DUR=[[1,"Wochenende",2],[2,"1 Woche",7],[3,"2 Wochen",14]];
+function homeAirport(){
+  if(IATA_RE.test(DB.settings.home||""))return DB.settings.home;
+  const last=DB.trips[DB.trips.length-1];
+  return last?last.from:"DUS";
+}
+function exSettings(){
+  return {from:homeAirport(),month:DB.settings.exMonth??0,dur:DB.settings.exDur??2};
+}
+const exKey=s=>[s.from,s.month,s.dur,2].join("|");
+function exploreData(){
+  const s=exSettings();
+  if(!apiBase())return demoExplore(s);
+  return DB.explore&&DB.explore.key===exKey(s)?DB.explore.data:null;
+}
+// Kostet 1 von 250 Suchen im Monat. Nur nach Klick auf „Ziele finden“.
+async function exploreSearch(){
+  const base=apiBase();
+  if(!base){render();return;}
+  const s=exSettings(),key=exKey(s);
+  UI.ex={loading:true};render();
+  try{
+    const res=await fetch(`${base}/explore?from=${s.from}&month=${s.month}&duration=${s.dur}&adults=2`);
+    const data=await res.json().catch(()=>({error:"Antwort des Servers war unlesbar."}));
+    if(!res.ok||!data||data.error)throw new Error((data&&data.error)||`Server antwortet mit Status ${res.status}.`);
+    if(!Array.isArray(data.destinations))throw new Error("Die Antwort des Servers enthielt keine Ziele.");
+    if(!data.fetchedAt)data.fetchedAt=new Date().toISOString();
+    DB.explore={key,data};UI.ex={};save();
+  }catch(e){UI.ex={error:e.message==="Failed to fetch"?"Der Server ist nicht erreichbar. Prüfe die Adresse unter Einstellungen.":e.message};}
+  render();
+}
+/* Rückreisedatum eines Ziels: aus der Antwort oder Hinreise plus gewählte Dauer */
+function exEnd(d,start){
+  if(DATE_RE.test(d.end||"")&&d.end>start)return d.end;
+  const days=(EX_DUR.find(x=>x[0]===exSettings().dur)||EX_DUR[1])[2];
+  return start?addDays(start,days):"";
+}
+function exFlightsUrl(d){
+  const from=exSettings().from,start=DATE_RE.test(d.start||"")?d.start:"",end=exEnd(d,start);
+  const to=IATA_RE.test(d.airport||"")?d.airport:String(d.name||"");
+  return `https://www.google.com/travel/flights?hl=de&q=${enc(`Flights from ${from} to ${to}${start?` on ${start}`:""}${end?` through ${end}`:""} 2 adults`)}`;
+}
+function demoExplore(s){
+  const list=[["Palma de Mallorca","Spanien","PMI",129,140,0,"Beispiel-Airline A"],["Lissabon","Portugal","LIS",159,190,0,"Beispiel-Airline B"],
+    ["Rom","Italien","FCO",119,125,0,"Beispiel-Airline C"],["Antalya","Türkei","AYT",189,225,0,"Beispiel-Airline D"],
+    ["Teneriffa","Spanien","TFS",219,290,0,"Beispiel-Airline A"],["Reykjavík","Island","KEF",249,410,1,"Beispiel-Airline B"]];
+  const today=new Date().toISOString().slice(0,10);
+  let base;
+  if(s.month){const y=+today.slice(0,4),m=+today.slice(5,7);base=`${s.month<m?y+1:y}-${String(s.month).padStart(2,"0")}-03`;if(base<today)base=addDays(today,7);}
+  else base=addDays(today,21);
+  const days=(EX_DUR.find(x=>x[0]===s.dur)||EX_DUR[1])[2];
+  return {demo:true,destinations:list.map(([name,country,airport,price,duration,stops,airline],i)=>{
+    const start=addDays(base,s.month?i*4:i*24);
+    return {name,country,airport,start,end:addDays(start,days),price,duration,stops,airline,image:demoImg(i,name)};})};
+}
 
 /* ---------- UI-Zustand (nicht gespeichert) ---------- */
-const UI={search:{},flSort:"best",flDirect:false,htSort:"best",htMax:0,htRating:0,imgIdx:{}};
+const UI={search:{},flSort:"best",flDirect:false,htSort:"best",htMax:0,htRating:0,acRating:0,imgIdx:{},ex:{}};
 
 /* ---------- Routing ---------- */
 // Die aktuelle Seite steht in der Adresse (z. B. #/reise/abc/unterkunft). So landet man nach dem
@@ -282,15 +380,38 @@ function topbar(){
 function homeView(){
   const trips=[...DB.trips].sort((a,b)=>a.start.localeCompare(b.start));
   const mode=apiBase()?"":`<div class="banner demo">${ICON.info}<span>Live-Angebote sind noch nicht eingerichtet. Bis dahin zeigt die App Beispielangebote.</span><button class="btn sm" data-act="settings">Einrichten</button></div>`;
+  // Hinweis zu Google-Bildern nur, wenn wirklich echte Angebote mit Bildern im Speicher liegen
+  const remote=!imgOk()&&trips.some(t=>["flug","unterkunft"].some(k=>{const d=results(t,k);return d&&!d.demo;}));
   return `
   <div class="pagehead">
     <div><h1>Deine Reisen</h1>${trips.length?`<p class="muted">${trips.length===1?"1 Reise":`${trips.length} Reisen`} in Planung</p>`:""}</div>
     ${trips.length?`<button class="btn primary" data-act="new">${ICON.plus}Neue Reise</button>`:""}
   </div>
   ${mode}
-  ${trips.length?`<div class="trips">${trips.map(t=>{
-    const parts=activeParts(t),done=parts.filter(p=>partState(t,p.k)==="booked").length,tot=total(t),over=tot>t.budget;
-    return `<button class="trip" data-open="${esc(t.id)}">
+  ${trips.length&&remote?imgNotice():""}
+  ${trips.length?`<div class="trips">${trips.map(tripCard).join("")}</div>`
+  :`<section class="emptystate">
+      <div class="art">${hero("")}</div>
+      <div class="body">
+        <h2>Noch keine Reise geplant</h2>
+        <p>Lege deine erste Reise an. Danach zeigt dir die App Flüge und Unterkünfte mit Preisen und Bildern und rechnet dein Budget mit.</p>
+        <button class="btn primary lg" data-act="new">${ICON.plus}Erste Reise anlegen</button>
+      </div>
+    </section>`}
+  ${exploreSection()}
+  <section class="backup">
+    <div><h3>Daten sichern</h3>
+    <p class="muted tiny">Deine Reisen liegen nur in diesem Browser. Mit dem Export bekommst du eine Datei für ein anderes Gerät.</p></div>
+    <div class="row"><button class="btn sm" data-act="export">${ICON.download}Exportieren</button><label class="btn sm" for="importFile">${ICON.upload}Importieren<input type="file" id="importFile" accept="application/json,.json" hidden></label></div>
+  </section>
+  <footer>Die App bucht nichts selbst. Gebucht wird beim Anbieter.</footer>`;
+}
+
+/* ----- Startseite: Reisekarte mit den besten zwischengespeicherten Angeboten ----- */
+function tripCard(t){
+  const parts=activeParts(t),done=parts.filter(p=>partState(t,p.k)==="booked").length,tot=total(t),over=tot>t.budget;
+  return `<article class="trip">
+    <button class="trip-main" data-open="${esc(t.id)}">
       <span class="art">${hero(t.to)}</span>
       <span class="body">
         <span class="title">${esc(t.name||place(t))}</span>
@@ -300,21 +421,120 @@ function homeView(){
         <span class="budgetline ${over?"over":""}"><span><b class="num">${eur(tot)}</b> <span class="muted">von ${eur(t.budget)}</span></span><span class="state">${over?"drüber":"im Budget"}</span></span>
         <span class="bar ${over?"over":""}"><i style="width:${pct(tot,t.budget)}%"></i></span>
       </span>
-    </button>`;}).join("")}</div>`
-  :`<section class="emptystate">
-      <div class="art">${hero("")}</div>
-      <div class="body">
-        <h2>Noch keine Reise geplant</h2>
-        <p>Lege deine erste Reise an. Danach zeigt dir die App Flüge und Unterkünfte mit Preisen und Bildern und rechnet dein Budget mit.</p>
-        <button class="btn primary lg" data-act="new">${ICON.plus}Erste Reise anlegen</button>
+    </button>
+    <div class="deals">${dealsBlock(t)}</div>
+  </article>`;
+}
+/* Günstigster Flug mit Preis */
+function bestFlight(data){
+  const l=(data&&Array.isArray(data.offers)?data.offers:[]).map((o,i)=>({...o,_i:i})).filter(o=>isNum(o.price)&&Array.isArray(o.legs));
+  return l.sort((a,b)=>a.price-b.price)[0]||null;
+}
+/* Beste Unterkunft: in der günstigeren Hälfte die mit der besten Bewertung */
+function bestHotel(data){
+  const price=o=>isNum(o.per_night)?+o.per_night:isNum(o.total)?+o.total:null;
+  const l=(data&&Array.isArray(data.offers)?data.offers:[]).map((o,i)=>({...o,_i:i})).filter(o=>price(o)!=null).sort((a,b)=>price(a)-price(b));
+  const half=l.slice(0,Math.max(1,Math.ceil(l.length/2)));
+  return half.sort((a,b)=>(+b.rating||0)-(+a.rating||0)||price(a)-price(b))[0]||null;
+}
+function saveBtn(t,k,i,saved){
+  return `<button class="btn sm ${saved?"saved":""}" data-save="${k}" data-i="${i}" data-trip="${esc(t.id)}" aria-pressed="${saved}">${saved?ICON.star:ICON.starO}${saved?"Gemerkt":"Merken"}</button>`;
+}
+function dealsBlock(t){
+  const fd=results(t,"flug"),hd=results(t,"unterkunft");
+  const sf=UI.search[t.id+"flug"]||{},sh=UI.search[t.id+"unterkunft"]||{};
+  const err=sf.error||sh.error;
+  const live=!!apiBase();
+  const head=`<div class="dealhead"><span class="eyebrow">${ICON.spark}Beste Angebote</span></div>`;
+  const errBox=err?`<div class="banner err">${ICON.info}<span>${esc(err)}</span></div>`:"";
+  if(sf.loading||sh.loading)return head+`<div class="deallist" aria-busy="true"><div class="skel sm"></div><div class="skel sm"></div></div>`;
+  if(!fd&&!hd)return head+errBox+`<div class="dealempty">
+      <p class="small muted">Noch keine Angebote geladen.</p>
+      <button class="btn primary" data-dealsearch="${esc(t.id)}">${ICON.search}Angebote suchen</button>
+      <p class="tiny muted">${live?"Sucht Flüge und Unterkünfte. Das sind 2 von 250 Suchen im Monat.":"Ohne eingerichteten Server: Beispielangebote."}</p>
+    </div>`;
+  const rows=[];
+  if(fd){
+    const o=bestFlight(fd);
+    if(!o)rows.push(`<div class="deal none"><span class="thumb">${ICON.flug}</span><span class="info"><span class="small muted">Keine Flüge mit Preis gefunden.</span></span></div>`);
+    else{
+      const f=o.legs[0]||{},l=o.legs[o.legs.length-1]||{},logo=showImg(o.airline_logo||f.logo);
+      const airlines=[...new Set(o.legs.map(x=>x.airline).filter(Boolean))].join(", ");
+      const stops=Array.isArray(o.layovers)?o.layovers.length:0;
+      const saved=(t.items.flug||[]).some(x=>x.ref===offerId("flug",o));
+      rows.push(`<div class="deal">
+        <span class="thumb logo">${logo?`<img src="${esc(logo)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:ICON.flug}</span>
+        <span class="info"><span class="eyebrow">Günstigster Flug</span><b class="name">${esc(airlines||"Flug")}</b><span class="small muted num">${esc(hm(f.dep))} – ${esc(hm(l.arr))} · ${stops?`${stops} Stopp`:"direkt"}</span></span>
+        <span class="price"><b class="num">${eur(o.price)}</b><span class="tiny muted">hin und zurück</span></span>
+        <span class="actions"><a class="btn sm primary" href="${esc(flightUrl(t))}" target="_blank" rel="noopener">Ansehen ${ICON.ext}</a>${saveBtn(t,"flug",o._i,saved)}</span>
+      </div>`);
+    }
+  }else rows.push(`<div class="deal none"><span class="thumb">${ICON.flug}</span><span class="info"><span class="small muted">Flüge noch nicht gesucht.</span></span><span class="actions"><button class="btn sm" data-live="flug" data-trip="${esc(t.id)}">${ICON.search}Flüge suchen</button></span></div>`);
+  if(hd){
+    const o=bestHotel(hd);
+    if(!o)rows.push(`<div class="deal none"><span class="thumb">${ICON.unterkunft}</span><span class="info"><span class="small muted">Keine Unterkunft mit Preis gefunden.</span></span></div>`);
+    else{
+      const img=showImg((Array.isArray(o.images)&&o.images[0])||o.image),pn=isNum(o.per_night);
+      const saved=(t.items.unterkunft||[]).some(x=>x.ref===offerId("unterkunft",o));
+      rows.push(`<div class="deal">
+        <span class="thumb photo">${img?`<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:ICON.unterkunft}</span>
+        <span class="info"><span class="eyebrow">Beste Unterkunft</span><b class="name">${esc(o.name)}</b><span class="small muted">${o.rating?`<span class="rt">${ICON.star}${rateTxt(o.rating)}</span> · `:""}${esc(o.type||"Unterkunft")}</span></span>
+        <span class="price"><b class="num">${eur(pn?o.per_night:o.total)}</b><span class="tiny muted">${pn?(isNum(o.total)?`pro Nacht · ${eur(o.total)} gesamt`:"pro Nacht"):"gesamt"}</span></span>
+        <span class="actions"><a class="btn sm primary" href="${esc(hotelUrl(t,o))}" target="_blank" rel="noopener">Ansehen ${ICON.ext}</a>${saveBtn(t,"unterkunft",o._i,saved)}</span>
+      </div>`);
+    }
+  }else rows.push(`<div class="deal none"><span class="thumb">${ICON.unterkunft}</span><span class="info"><span class="small muted">Unterkünfte noch nicht gesucht.</span></span><span class="actions"><button class="btn sm" data-live="unterkunft" data-trip="${esc(t.id)}">${ICON.search}Suchen</button></span></div>`);
+  const times=[fd,hd].filter(Boolean).map(d=>d.fetchedAt).filter(x=>x&&!isNaN(Date.parse(x))).sort();
+  const demo=(fd&&fd.demo)||(hd&&hd.demo);
+  return head+errBox+`<div class="deallist">${rows.join("")}</div>
+    <div class="dealfoot"><span class="tiny muted">${demo?"Beispielangebote":stand(times[0])}</span>
+    <button class="btn sm ghost" data-dealsearch="${esc(t.id)}" title="${live?"Sucht Flüge und Unterkünfte erneut (bis zu 2 Suchen). Kürzlich gesuchte Angebote liefert der Server aus seinem Zwischenspeicher.":"Beispielangebote neu laden"}">${ICON.refresh}Aktualisieren</button></div>`;
+}
+
+/* ----- Startseite: Inspiration ----- */
+function exploreSection(){
+  const s=exSettings(),live=!!apiBase(),st=UI.ex||{},data=exploreData();
+  const dests=data&&Array.isArray(data.destinations)?data.destinations:[];
+  const hasRemote=dests.some(d=>typeof d.image==="string"&&d.image&&!d.image.startsWith("data:"));
+  let inner;
+  if(st.loading)inner=`<div class="dests" aria-busy="true">${'<div class="skel" style="height:300px"></div>'.repeat(3)}</div>`;
+  else if(!data)inner=`<div class="empty">Wähle Reisezeit und Dauer und tippe auf „Ziele finden“. Die App zeigt dann günstige Ziele ab ${esc(cityOf(s.from))}.</div>`;
+  else inner=`
+    ${data.demo?`<div class="banner demo">${ICON.info}<span>Beispielziele mit Beispielpreisen. Für echte Angebote richte unter Einstellungen den Server ein.</span></div>`:hasRemote?imgNotice():""}
+    <div class="dests">${dests.length?dests.map((d,i)=>destCard(d,i)).join(""):`<div class="empty">Für diese Auswahl wurden keine Ziele gefunden. Probier einen anderen Monat oder eine andere Dauer.</div>`}</div>
+    ${data.demo?"":`<div class="panel-foot"><span>${stand(data.fetchedAt)}</span></div>`}`;
+  return `<section class="panel explore" aria-labelledby="exH">
+    <div class="panel-head"><h2 id="exH">${ICON.globe}Inspiration ab ${esc(cityOf(s.from))}</h2><p class="muted small">Günstige Flugziele für 2 Personen, hin und zurück. Tippe auf „Reise planen“, um direkt eine Reise anzulegen.</p></div>
+    <div class="exctl">
+      <label for="x_from">Abflughafen<input id="x_from" list="airports" maxlength="3" value="${esc(s.from)}" autocapitalize="characters" autocomplete="off" placeholder="z. B. DUS"></label>
+      <label for="x_month">Reisezeit<select id="x_month">${[["0","Alle nächsten 6 Monate"],...MONTHS.map((m,i)=>[String(i+1),m])].map(([v,l])=>`<option value="${v}" ${String(s.month)===v?"selected":""}>${l}</option>`).join("")}</select></label>
+      <div class="durs"><span class="lbl" id="exDurL">Dauer</span><div class="row" role="group" aria-labelledby="exDurL">${EX_DUR.map(([v,l])=>`<button class="chip" data-exdur="${v}" aria-pressed="${s.dur===v}">${l}</button>`).join("")}</div></div>
+      <div class="go"><button class="btn primary" data-act="explore" ${st.loading?"disabled":""}>${ICON.search}Ziele finden</button>${live?`<span class="tiny muted">1 Suche von 250 im Monat</span>`:""}</div>
+    </div>
+    ${st.error?`<div class="banner err">${ICON.info}<span>${esc(st.error)}</span></div>`:""}
+    ${inner}
+  </section>`;
+}
+function destCard(d,i){
+  if(!d||typeof d!=="object")return "";
+  const img=showImg(d.image),start=DATE_RE.test(d.start||"")?d.start:"",end=DATE_RE.test(d.end||"")?d.end:"";
+  const stops=isNum(d.stops)?+d.stops:null;
+  const info=[stops===0?'<span class="tag direct">Direkt</span>':stops?`${stops} Stopp`:"",d.airline?esc(d.airline):"",isNum(d.duration)?esc(dur(Math.round(+d.duration))):""].filter(Boolean).join(" · ");
+  return `<article class="dest">
+    <div class="img">${img?`<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:`<span class="art">${hero(d.airport||d.name)}</span>`}
+      ${IATA_RE.test(d.airport||"")?`<span class="code">${esc(d.airport)}</span>`:""}</div>
+    <div class="body">
+      ${d.country?`<span class="eyebrow">${esc(d.country)}</span>`:""}
+      <h3>${esc(d.name||d.airport||"Ziel")}</h3>
+      <div class="priceline">${isNum(d.price)?`<span class="muted">ab</span><span class="p num">${eur(+d.price)}</span>`:`<span class="muted">Preis auf Anfrage</span>`}</div>
+      ${start?`<div class="small muted ln">${ICON.calendar}<span class="num">${fmtD(start)}${end?` – ${fmtD(end)}`:""}</span></div>`:""}
+      ${info?`<div class="small muted ln">${ICON.flug}<span>${info}</span></div>`:""}
+      <div class="actions">
+        <button class="btn primary" data-plan="${i}">${ICON.plus}Reise planen</button>
+        <a class="btn" href="${esc(exFlightsUrl(d))}" target="_blank" rel="noopener">Flüge ansehen ${ICON.ext}</a>
       </div>
-    </section>`}
-  <section class="card soft">
-    <div class="card-head"><h3>Daten sichern</h3>
-    <p class="muted small">Deine Reisen werden nur in diesem Browser gespeichert. Mit dem Export bekommst du eine Datei, die du auf einem anderen Gerät wieder importieren kannst.</p></div>
-    <div class="row"><button class="btn sm" data-act="export">${ICON.download}Exportieren</button><label class="btn sm" for="importFile">${ICON.upload}Importieren<input type="file" id="importFile" accept="application/json,.json" hidden></label></div>
-  </section>
-  <footer>Die App bucht nichts selbst. Gebucht wird beim Anbieter.</footer>`;
+    </div>
+  </article>`;
 }
 
 function settingsView(){
@@ -333,9 +553,10 @@ function settingsView(){
 }
 
 function editView(){
-  const t=view.id?trip(view.id):{from:"DUS",to:"",place:"",name:"",start:"",end:"",pax:2,budget:2000,car:true};
+  const t=view.id?trip(view.id):{from:homeAirport(),to:"",place:"",name:"",start:"",end:"",pax:2,budget:2000,car:true,...cleanPrefill(view.prefill)};
   return `
   <div class="pagehead"><h1>${view.id?"Reise bearbeiten":"Neue Reise"}</h1><button class="btn ghost" data-act="${view.id?"back-trip":"home"}">Abbrechen</button></div>
+  ${!view.id&&view.prefill?`<div class="banner">${ICON.info}<span>Aus der Inspiration übernommen. Prüfe die Angaben und passe sie bei Bedarf an.</span></div>`:""}
   <form class="card" id="tripForm" novalidate>
     <div class="formsec">
       <h3>${ICON.flug}Wohin geht es?</h3>
@@ -381,7 +602,7 @@ function tripView(){
   let body;
   if(tab==="uebersicht")body=overview(t);
   else if(tab==="parken"&&!t.car)body=`<section class="panel"><div class="panel-head"><h2>${ICON.parken}Parken</h2></div><div class="empty">Du fährst laut deiner Reise nicht mit dem Auto zum Flughafen. Das kannst du unter „Bearbeiten“ ändern.</div></section>`;
-  else body=(tab==="flug"?flightLive(t):tab==="unterkunft"?hotelLive(t):"")+savedBlock(t,tab);
+  else body=(tab==="flug"?flightLive(t):tab==="unterkunft"?hotelLive(t):tab==="aktivitaeten"?activityLive(t):providerPanel(t,tab))+savedBlock(t,tab);
   return `
   <section class="triphead" aria-label="Reise">
     <div class="art">${hero(t.to)}</div>
@@ -525,31 +746,97 @@ function hotelUrl(t,o){
 function bookingUrl(t,o){
   return `https://www.booking.com/searchresults.de.html?ss=${enc(`${o.name}, ${place(t)}`)}&checkin=${t.start}&checkout=${t.end}&group_adults=${t.pax}&no_rooms=1`;
 }
-function offerId(k,o){return k==="flug"?"f:"+o.legs.map(l=>(l.number||"")+(l.dep||"")).join("/"):"h:"+(o.token||o.name);}
+function offerId(k,o){
+  if(k==="flug")return "f:"+o.legs.map(l=>(l.number||"")+(l.dep||"")).join("/");
+  if(k==="aktivitaeten")return "a:"+(o.placeId||o.name);
+  return "h:"+(o.token||o.name);
+}
+
+/* ----- Aktivitäten ----- */
+function activityLive(t){
+  const st=UI.search[t.id+"aktivitaeten"]||{},data=results(t,"aktivitaeten");
+  let inner;
+  if(st.loading)inner=`<div class="hotels" aria-busy="true">${'<div class="skel" style="height:300px"></div>'.repeat(3)}</div>`;
+  else if(!data)inner=`<div class="prompt"><span class="bubble">${ICON.aktivitaeten}</span><p>Sehenswürdigkeiten und Aktivitäten in <b>${esc(place(t))}</b>, mit Bewertungen und Fotos.</p><button class="btn primary lg" data-live="aktivitaeten">${ICON.search}Aktivitäten suchen</button>${apiBase()?`<span class="tiny muted">1 Suche von 250 im Monat</span>`:""}</div>`;
+  else{
+    let list=(Array.isArray(data.places)?data.places:[]).map((o,i)=>({...o,_i:i})).filter(o=>o&&typeof o.name==="string"&&o.name);
+    if(UI.acRating)list=list.filter(o=>(+o.rating||0)>=UI.acRating);
+    inner=`
+      ${data.demo?`<div class="banner demo">${ICON.info}<span>Beispiele mit Platzhalterbildern. Für echte Vorschläge richte unter Einstellungen den Server ein.</span></div>`:imgNotice()}
+      <div class="filters" role="group" aria-label="Aktivitäten nach Bewertung filtern">
+        ${[[0,"Alle"],[4,"ab 4,0"],[4.5,"ab 4,5"]].map(([v,l])=>`<button class="chip" data-acrating="${v}" aria-pressed="${UI.acRating===v}">${l}</button>`).join("")}
+      </div>
+      <div class="hotels">${list.length?list.map(o=>activityCard(t,o)).join(""):`<div class="empty">Keine Aktivität passt zum Filter.</div>`}</div>
+      <div class="panel-foot"><span>${data.demo?"":stand(data.fetchedAt)}</span><button class="btn sm ghost" data-live="aktivitaeten" data-fresh="1">${ICON.refresh}Neu suchen</button></div>`;
+  }
+  return `<section class="panel">
+    <div class="panel-head"><h2>${ICON.aktivitaeten}Aktivitäten</h2><p class="muted small">Vorschläge von Google Maps mit Bewertungen bis 5. Gemerkte Vorschläge landen unten als Idee.</p></div>
+    ${st.error?`<div class="banner err">${ICON.info}<span>${esc(st.error)}</span></div>`:""}
+    ${inner}
+  </section>`;
+}
+function activityUrl(t,o){
+  return safeUrl(o.website)||`https://www.google.com/maps/search/?api=1&query=${enc(o.name+" "+place(t))}${o.placeId?`&query_place_id=${enc(o.placeId)}`:""}`;
+}
+function activityCard(t,o){
+  const id=offerId("aktivitaeten",o),saved=(t.items.aktivitaeten||[]).some(x=>x.ref===id);
+  const img=showImg(o.image);
+  return `<article class="ht ac ${saved?"saved":""}">
+    <div class="img">${img?`<img src="${esc(img)}" alt="${esc(o.name)}" loading="lazy" referrerpolicy="no-referrer">`:`<span class="noimg">${ICON.aktivitaeten}</span>`}
+      ${isNum(o.rating)?`<span class="rate">${ICON.star}${rateTxt(o.rating)}${isNum(o.reviews)?` <span class="muted">(${esc((+o.reviews).toLocaleString("de-DE"))})</span>`:""}</span>`:""}
+    </div>
+    <div class="body">
+      <span class="eyebrow">${esc(o.type||"Aktivität")}</span>
+      <h3>${esc(o.name)}</h3>
+      ${o.address?`<p class="small muted ln">${ICON.pin}<span>${esc(o.address)}</span></p>`:""}
+      <div class="actions">
+        <a class="btn primary" href="${esc(activityUrl(t,o))}" target="_blank" rel="noopener" title="${safeUrl(o.website)?"Website":"In Google Maps ansehen"}">Ansehen ${ICON.ext}</a>
+        <button class="btn ${saved?"saved":""}" data-save="aktivitaeten" data-i="${o._i}" aria-pressed="${saved}">${saved?ICON.star:ICON.starO}${saved?"Gemerkt":"Merken"}</button>
+      </div>
+    </div>
+  </article>`;
+}
+
+/* ----- Parken und Transfer: Anbieter als Karten ----- */
+function providerPanel(t,k){
+  const stay=k==="transfer"&&chosen(t,"unterkunft");
+  const tip=k==="transfer"&&!(stay&&stay.address)?`<div class="banner">${ICON.info}<span>Tipp: Trag bei deiner Unterkunft die Adresse ein. Dann planen die Links die Route direkt dorthin.</span></div>`:"";
+  return `<section class="panel">
+    <div class="panel-head"><h2>${ICON[k]}${k==="parken"?`Parken am Flughafen ${esc(cityOf(t.from))}`:`Vom Flughafen ${esc(cityOf(t.to))} zur Unterkunft`}</h2>
+    <p class="muted small">Die Links sind schon mit deinen Reisedaten ausgefüllt. Hier gibt es keine Live-Preise, also vergleiche beim Anbieter und trag das beste Angebot unten ein.</p></div>
+    ${tip}
+    <div class="provs">${searchLinks(t,k).map(([n,u])=>{const p=PROV[n]||[k,""];return `<a class="prov" href="${esc(u)}" target="_blank" rel="noopener">
+      <span class="bubble">${ICON[p[0]]||ICON[k]}</span>
+      <span class="body"><b>${esc(n)}</b>${p[1]?`<span class="small muted">${esc(p[1])}</span>`:""}</span>
+      <span class="btn sm primary" aria-hidden="true">Ansehen ${ICON.ext}</span>
+    </a>`;}).join("")}</div>
+  </section>`;
+}
 
 /* ----- Gemerkte Angebote + Links + manuell ----- */
 const HINTS={
   flug:"Deine gemerkten Flüge. Markiere einen als Favorit, und wenn du gebucht hast, als Gebucht.",
-  parken:"Für Parkplätze gibt es keine freie Schnittstelle. Suche über die Links und trage das beste Angebot hier ein.",
+  parken:"Für Parkplätze gibt es keine freie Schnittstelle. Trag das beste Angebot hier ein, dann zählt es ins Budget.",
   unterkunft:"Deine gemerkten Unterkünfte. Trag die Adresse ein, dann plant der Transfer die Route direkt dorthin.",
   transfer:"Wie kommst du vom Zielflughafen zur Unterkunft und zurück? Bus, Shuttle, Taxi oder Mietwagen.",
-  aktivitaeten:"Sammle hier, was dich interessiert. Favoriten und Gebuchtes zählen ins Budget."
+  aktivitaeten:"Sammle hier, was dich interessiert. Ideen zählen nicht ins Budget, Favoriten und Gebuchtes schon. Den Status änderst du in der Auswahl."
 };
 function savedBlock(t,k){
   const order={booked:0,fav:1,idea:2};
   const list=(t.items[k]||[]).slice().sort((a,b)=>order[a.status]-order[b.status]||(+a.price||0)-(+b.price||0));
-  const live=k==="flug"||k==="unterkunft";
+  const live=k==="flug"||k==="unterkunft"||k==="aktivitaeten";
+  const prov=k==="parken"||k==="transfer";
   return `<section class="panel">
-    <div class="panel-head"><h2>${live?ICON.starO:ICON[k]}${live?"Gemerkt":PARTS.find(p=>p.k===k).label}</h2><p class="muted small">${HINTS[k]}</p></div>
+    <div class="panel-head"><h2>${live?ICON.starO:ICON.edit}${live?"Gemerkt":"Deine Angebote"}</h2><p class="muted small">${HINTS[k]}</p></div>
     <div class="cands">${list.length?list.map(i=>candView(i,k)).join(""):`<div class="empty">${live?"Noch nichts gemerkt. Tippe oben bei einem Angebot auf „Merken“.":"Noch nichts eingetragen."}</div>`}</div>
-    <details ${!live&&!list.length?"open":""}>
-      <summary>${ICON.search}${live?"Auf anderen Seiten suchen oder selbst eintragen":"Suchen und Angebot eintragen"}</summary>
+    <details ${prov&&!list.length?"open":""}>
+      <summary>${prov?ICON.plus:ICON.search}${prov?"Angebot selbst eintragen":"Auf anderen Seiten suchen oder selbst eintragen"}</summary>
       <div class="inner">
-        <p class="small muted">Diese Links sind schon mit deinen Reisedaten ausgefüllt:</p>
+        ${prov?"":`<p class="small muted">Diese Links sind schon mit deinen Reisedaten ausgefüllt:</p>
         <div class="linkchips">${searchLinks(t,k).map(([n,u])=>`<a class="btn sm" href="${esc(u)}" target="_blank" rel="noopener">${esc(n)} ${ICON.ext}</a>`).join("")}</div>
-        <h3>Selbst eintragen</h3>
+        <h3>Selbst eintragen</h3>`}
         <form class="grid" id="addForm" data-part="${k}">
-          <label for="a_name">Bezeichnung<input id="a_name" required placeholder="${k==="flug"?"z. B. Eurowings, direkt, 08:35":"z. B. Hotel Sol, Frühstück inkl."}"></label>
+          <label for="a_name">Bezeichnung<input id="a_name" required placeholder="${{flug:"z. B. Eurowings, direkt, 08:35",parken:"z. B. Parkhaus P3, überdacht",transfer:"z. B. Shuttlebus zum Hotel",aktivitaeten:"z. B. Bootstour, Kathedrale"}[k]||"z. B. Hotel Sol, Frühstück inkl."}"></label>
           <label for="a_price">Preis gesamt in €<input id="a_price" type="number" min="0" step="1" inputmode="decimal"></label>
           <label for="a_url">Link zum Angebot<input id="a_url" type="url" placeholder="https://…"></label>
           ${k==="unterkunft"?`<label for="a_address">Adresse<input id="a_address" placeholder="Straße, Ort"></label>`:""}
@@ -614,14 +901,29 @@ function bind(){
   $$("[data-act]").forEach(b=>b.onclick=()=>action(b.dataset.act,b));
   $$("[data-open]").forEach(b=>b.onclick=()=>go({name:"trip",id:b.dataset.open,tab:"flug"}));
   $$("[data-tab]").forEach(b=>b.onclick=()=>go({...view,tab:b.dataset.tab}));
-  $$("[data-live]").forEach(b=>b.onclick=()=>liveSearch(trip(view.id),b.dataset.live,b.dataset.fresh==="1"));
+  $$("[data-live]").forEach(b=>b.onclick=()=>liveSearch(trip(b.dataset.trip||view.id),b.dataset.live,b.dataset.fresh==="1"));
+  // Startseite: Flüge und Unterkünfte einer Reise gemeinsam suchen (2 Suchen)
+  $$("[data-dealsearch]").forEach(b=>b.onclick=()=>{const t=trip(b.dataset.dealsearch);if(t)Promise.all([liveSearch(t,"flug"),liveSearch(t,"unterkunft")]);});
+  $$("[data-acrating]").forEach(b=>b.onclick=()=>{UI.acRating=+b.dataset.acrating;render();});
+  $$("[data-exdur]").forEach(b=>b.onclick=()=>{DB.settings.exDur=+b.dataset.exdur;save();render();});
+  const xm=$("#x_month");if(xm)xm.onchange=()=>{DB.settings.exMonth=Math.min(12,Math.max(0,+xm.value||0));save();render();};
+  const xf=$("#x_from");if(xf){xf.oninput=()=>{xf.value=xf.value.toUpperCase();};xf.onchange=()=>{
+    const v=xf.value.trim().toUpperCase();
+    if(!v)delete DB.settings.home;
+    else if(IATA_RE.test(v))DB.settings.home=v;
+    else{toast("Bitte einen dreistelligen Flughafen-Code eingeben, z. B. DUS.");xf.value=homeAirport();return;}
+    save();render();};}
+  $$("[data-plan]").forEach(b=>b.onclick=()=>{
+    const data=exploreData(),d=data&&Array.isArray(data.destinations)&&data.destinations[+b.dataset.plan];if(!d)return;
+    const start=DATE_RE.test(d.start||"")?d.start:"";
+    go({name:"edit",prefill:{from:exSettings().from,to:IATA_RE.test(d.airport||"")?d.airport:"",place:String(d.name||""),start,end:exEnd(d,start),pax:2}});});
   $$("[data-flsort]").forEach(b=>b.onclick=()=>{UI.flSort=b.dataset.flsort;render();});
   $$("[data-fldirect]").forEach(b=>b.onclick=()=>{UI.flDirect=!UI.flDirect;render();});
   $$("[data-htsort]").forEach(b=>b.onclick=()=>{UI.htSort=b.dataset.htsort;render();});
   $$("[data-htrating]").forEach(b=>b.onclick=()=>{UI.htRating=+b.dataset.htrating;render();});
   const r=$("#htMax");if(r){r.oninput=()=>{$("#htMaxV").textContent=eur(+r.value);};r.onchange=()=>{UI.htMax=+r.value>=+r.max?0:+r.value;render();};}
   $$("[data-img]").forEach(b=>b.onclick=()=>{const k=b.dataset.img,n=+b.dataset.n;UI.imgIdx[k]=((UI.imgIdx[k]||0)+ +b.dataset.d+n)%n;render();});
-  $$("[data-save]").forEach(b=>b.onclick=()=>toggleSave(b.dataset.save,+b.dataset.i));
+  $$("[data-save]").forEach(b=>b.onclick=()=>toggleSave(b.dataset.save,+b.dataset.i,b.dataset.trip));
   $$("[data-status]").forEach(s=>s.onchange=()=>{const t=trip(view.id);const i=t.items[s.dataset.part].find(x=>x.id===s.dataset.status);i.status=s.value;save();render();});
   $$("[data-addr]").forEach(s=>s.onchange=()=>{const t=trip(view.id);const i=t.items.unterkunft.find(x=>x.id===s.dataset.addr);i.address=s.value.trim();save();});
   $$("[data-del]").forEach(b=>b.onclick=()=>{
@@ -645,9 +947,10 @@ function bind(){
   const tb=$(".tabs"),at=tb&&tb.querySelector('[aria-selected="true"]');
   if(tb&&at)tb.scrollLeft=Math.max(0,at.offsetLeft-(tb.clientWidth-at.offsetWidth)/2);
 }
-function toggleSave(k,i){
-  const t=trip(view.id),data=results(t,k);if(!data)return;
-  const o=data.offers[i],id=offerId(k,o);
+function toggleSave(k,i,tid){
+  const t=trip(tid||view.id),data=t&&results(t,k);if(!data)return;
+  const o=((k==="aktivitaeten"?data.places:data.offers)||[])[i];if(!o)return;
+  const id=offerId(k,o);
   t.items[k]=t.items[k]||[];
   const ex=t.items[k].find(x=>x.ref===id);
   if(ex){t.items[k]=t.items[k].filter(x=>x!==ex);save();render();return;}
@@ -656,11 +959,14 @@ function toggleSave(k,i){
     const f=o.legs[0]||{},l=o.legs[o.legs.length-1]||{};
     const airlines=[...new Set(o.legs.map(x=>x.airline).filter(Boolean))].join(", ");
     item={name:`${airlines}, ${hm(f.dep)}–${hm(l.arr)}${o.layovers.length?`, ${o.layovers.length} Stopp`:", direkt"}`,price:o.price??"",url:safeUrl(data.url),note:`Hinflug ${fmtD((f.dep||"").slice(0,10))} · ${dur(o.total_duration)} · Preis hin und zurück`,image:o.airline_logo||f.logo||"",imageIsLogo:true};
+  }else if(k==="aktivitaeten"){
+    item={name:String(o.name).slice(0,200),price:"",url:activityUrl(t,o),note:String(o.type||"").slice(0,500),image:typeof o.image==="string"?o.image:"",status:"idea"};
   }else{
     item={name:o.name,price:o.total??"",url:hotelUrl(t,o),note:[o.type,o.rating?`★ ${o.rating}`:"",o.per_night!=null?`${eur(o.per_night)}/Nacht`:""].filter(Boolean).join(" · "),image:(o.images&&o.images[0])||o.image||"",address:""};
   }
   t.items[k].push({id:uid(),ref:id,status:"fav",...item});
-  save();render();toast("Gemerkt. Du findest es unten unter „Gemerkt“.");
+  save();render();
+  toast(view.name==="home"?"Gemerkt. Du findest es in der Reise unter „Gemerkt“.":k==="aktivitaeten"?"Als Idee gemerkt. Du findest es unten unter „Gemerkt“.":"Gemerkt. Du findest es unten unter „Gemerkt“.");
 }
 async function action(a,b){
   if(a==="new")go({name:"edit"});
@@ -669,6 +975,7 @@ async function action(a,b){
   else if(a==="edit")go({name:"edit",id:view.id,tab:view.tab});
   else if(a==="back-trip")go({name:"trip",id:view.id,tab:view.tab});
   else if(a==="export")exportData();
+  else if(a==="explore")exploreSearch();
   else if(a==="imgok"||a==="imgoff"){try{a==="imgok"?localStorage.setItem(IMG_KEY,"1"):localStorage.removeItem(IMG_KEY);}catch(e){}render();}
   else if(a==="ping"){
     const base=($("#s_api").value||"").trim().replace(/\/+$/,""),msg=$("#setMsg");
@@ -694,6 +1001,7 @@ function saveTrip(e){
 }
 function exportData(){
   const copy={...DB,trips:DB.trips.map(t=>{const c={...t};delete c.results;return c;})};
+  delete copy.explore;
   const blob=new Blob([JSON.stringify(copy,null,2)],{type:"application/json"});
   const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`urlaubsplaner-${new Date().toISOString().slice(0,10)}.json`;
   document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
@@ -731,6 +1039,17 @@ function cleanTrip(t){
   PARTS.forEach(({k})=>{const l=t.items&&t.items[k];if(Array.isArray(l))items[k]=l.map(cleanItem).filter(Boolean);});
   return {id:ID_RE.test(t.id)?t.id:uid(),from,to,start,end,place:str(t.place,120),name:str(t.name,120),
     pax:Math.min(9,Math.max(1,Math.round(+t.pax)||1)),budget:Math.max(0,+t.budget||0),car:t.car===true,items};
+}
+/* Vorbelegung für das Formular „Neue Reise“ (aus der Inspiration). Nur gültige Werte übernehmen. */
+function cleanPrefill(p){
+  if(!p||typeof p!=="object")return {};
+  const o={};
+  if(IATA_RE.test(p.from||""))o.from=p.from;
+  if(IATA_RE.test(p.to||""))o.to=p.to;
+  if(typeof p.place==="string")o.place=p.place.slice(0,120);
+  if(DATE_RE.test(p.start||"")){o.start=p.start;if(DATE_RE.test(p.end||"")&&p.end>p.start)o.end=p.end;}
+  if(Number.isInteger(p.pax)&&p.pax>=1&&p.pax<=9)o.pax=p.pax;
+  return o;
 }
 function toast(text){
   $$(".toast").forEach(x=>x.remove());
