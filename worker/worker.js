@@ -22,7 +22,8 @@ export default {
       "Vary": "Origin",
     };
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
-    if (origin && !allowed.includes(origin)) return json({ error: "Diese Seite darf den Server nicht nutzen." }, 403, cors);
+    // Nur Anfragen von der eigenen Seite annehmen. Anfragen ohne Absender (z. B. Skripte) werden ebenfalls abgelehnt.
+    if (!allowed.includes(origin)) return json({ error: "Diese Seite darf den Server nicht nutzen." }, 403, cors);
     if (!env.SERPAPI_KEY) return json({ error: "SERPAPI_KEY fehlt in den Worker-Einstellungen." }, 500, cors);
 
     const url = new URL(request.url);
@@ -53,7 +54,12 @@ export default {
     Object.entries(params).forEach(([k, v]) => api.searchParams.set(k, v));
     api.searchParams.set("api_key", env.SERPAPI_KEY);
 
-    const res = await fetch(api.toString());
+    let res;
+    try {
+      res = await fetch(api.toString());
+    } catch (e) {
+      return json({ error: "Die Suche (SerpApi) ist gerade nicht erreichbar. Bitte später nochmal versuchen." }, 502, cors);
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) {
       return json({ error: data.error || `SerpApi antwortet mit Status ${res.status}.` }, 502, cors);
