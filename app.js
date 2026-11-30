@@ -230,6 +230,97 @@ async function liveSearch(t,k,fresh){
 }
 function results(t,k){const r=t.results&&t.results[k];return r&&r.key===searchKey(t,k)?r.data:null;}
 
+/* ---------- Preisvergleich je Angebot (nur nach Klick) ---------- */
+// Schlüssel enthält Reisedaten und Personen, damit alte Vergleiche nach einer Änderung nicht mehr gelten
+const cmpKey=(t,k,o)=>[offerId(k,o),t.from,t.to,place(t),t.start,t.end,t.pax].join("|");
+const cmpCost=(k,o)=>k==="flug"&&!o.booking_token?2:1;
+const cmpAble=(k,o)=>!apiBase()||(k==="flug"?!!(o.booking_token||o.departure_token):!!o.token);
+function cmpOpts(data){
+  return (data&&Array.isArray(data.options)?data.options:[]).filter(x=>x&&typeof x.provider==="string"&&x.provider&&isNum(x.price))
+    .map(x=>({...x,price:+x.price,perNight:isNum(x.perNight)?+x.perNight:null})).sort((a,b)=>a.price-b.price);
+}
+function cmpData(t,k,o){
+  const all=t.results&&t.results.offers,r=all&&typeof all==="object"?all[offerId(k,o)]:null;
+  return r&&r.key===cmpKey(t,k,o)&&r.data&&Array.isArray(r.data.options)?r.data:null;
+}
+const cmpBest=(t,k,o)=>cmpOpts(cmpData(t,k,o))[0]||null;
+/* Gesamtpreis eines Anbieters für die Unterkunft (der Server liefert gesamt, sonst pro Nacht) */
+function cmpTotal(t,x){return x.perNight!=null&&x.price===x.perNight&&nights(t)>1?x.price*nights(t):x.price;}
+/* Ist der günstigste Anbieter billiger als der Preis auf der Karte? */
+function cmpCheaper(t,k,o,b){
+  if(!b)return null;
+  if(k==="flug")return isNum(o.price)&&b.price<+o.price?b.price:null;
+  if(isNum(o.per_night)&&b.perNight!=null)return b.perNight<+o.per_night?b.perNight:null;
+  if(isNum(o.total)){const v=cmpTotal(t,b);return v<+o.total?v:null;}
+  return null;
+}
+const logoSvg=(name,h)=>"data:image/svg+xml,"+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="10" fill="hsl(${h},55%,40%)"/><text x="20" y="26" text-anchor="middle" font-family="sans-serif" font-size="17" font-weight="700" fill="#fff">${name[0]}</text></svg>`);
+function demoCompare(t,k,o){
+  const hotel=k!=="flug",n=nights(t);
+  const base=hotel?(isNum(o.total)?+o.total:isNum(o.per_night)?o.per_night*n:400):(isNum(o.price)?+o.price:300);
+  const list=hotel?[["Booking.com",1,210,false],["Expedia",1.04,48,false],["Hotels.com",.97,0,false],["Hotel-Website",.94,160,true]]
+    :[["Eurowings",.98,330,true],["Opodo",.95,200,false],["Kiwi.com",1.03,170,false],["Ryanair",1.06,225,true]];
+  return {demo:true,fetchedAt:new Date().toISOString(),options:list.map(([provider,f,h,official])=>{const price=Math.round(base*f);
+    return {provider,price,perNight:hotel?Math.round(price/n):null,url:"",logo:logoSvg(provider,h),official};})};
+}
+// Kostet 1 Suche (Flug ohne booking_token: 2). Läuft nur nach Klick auf „Preise vergleichen“.
+async function compareOffer(t,k,o){
+  const id=offerId(k,o),base=apiBase();
+  const st=(UI.cmp[t.id+id]={loading:true,open:true});
+  render();
+  try{
+    let data;
+    if(!base){await new Promise(r=>setTimeout(r,400));data=demoCompare(t,k,o);}
+    else{
+      const P=Math.min(9,t.pax);
+      const qs=k==="flug"
+        ?`kind=flight&from=${t.from}&to=${t.to}&out=${t.start}&ret=${t.end}&adults=${P}&${o.booking_token?`booking_token=${enc(o.booking_token)}`:`departure_token=${enc(o.departure_token||"")}`}`
+        :`kind=hotel&token=${enc(o.token||"")}&q=${enc(o.name+" "+place(t))}&in=${t.start}&out=${t.end}&adults=${P}`;
+      const res=await fetch(`${base}/offers?${qs}`);
+      data=await res.json().catch(()=>({error:"Antwort des Servers war unlesbar."}));
+      if(!res.ok||!data||data.error)throw new Error((data&&data.error)||`Server antwortet mit Status ${res.status}.`);
+      if(!Array.isArray(data.options))throw new Error("Die Antwort des Servers enthielt keine Anbieter.");
+    }
+    if(!data.fetchedAt)data.fetchedAt=new Date().toISOString();
+    t.results=t.results&&typeof t.results==="object"?t.results:{};
+    if(!t.results.offers||typeof t.results.offers!=="object")t.results.offers={};
+    t.results.offers[id]={key:cmpKey(t,k,o),data};
+    st.loading=false;save();
+  }catch(e){st.loading=false;st.error=e.message==="Failed to fetch"?"Der Server ist nicht erreichbar. Prüfe die Adresse unter Einstellungen.":e.message;}
+  render();
+}
+function cmpClick(tid,k,i){
+  const t=trip(tid||view.id),data=t&&results(t,k),o=data&&Array.isArray(data.offers)&&data.offers[i];if(!o)return;
+  const sk=t.id+offerId(k,o);
+  if(cmpData(t,k,o)){const st=UI.cmp[sk]=UI.cmp[sk]||{};st.open=!st.open;delete st.error;render();return;}
+  compareOffer(t,k,o);
+}
+/* Block „Preise vergleichen“ innerhalb einer Flug- oder Unterkunftskarte */
+function cmpBlock(t,k,o,i){
+  if(!cmpAble(k,o))return "";
+  const sk=t.id+offerId(k,o),st=UI.cmp[sk]||{},data=cmpData(t,k,o);
+  const attrs=`data-cmp="${k}" data-i="${i}" data-trip="${esc(t.id)}"`;
+  if(st.loading)return `<div class="cmp" aria-busy="true"><span class="tiny muted">Vergleiche Anbieter …</span><div class="skel sm"></div><div class="skel sm"></div><div class="skel sm"></div></div>`;
+  const err=st.error?`<div class="banner err">${ICON.info}<span>${esc(st.error)}</span></div>`:"";
+  if(!data){const n=cmpCost(k,o);
+    return `<div class="cmp">${err}<div class="cmpgo"><button class="btn sm" ${attrs}>${ICON.search}Preise vergleichen</button><span class="tiny muted">${apiBase()?`${n} ${n===1?"Suche":"Suchen"}`:"Beispielpreise"}</span></div></div>`;}
+  const opts=cmpOpts(data),best=opts[0],cheap=cmpCheaper(t,k,o,best),open=!!st.open;
+  const fallback=k==="flug"?flightUrl(t):hotelUrl(t,o);
+  const rows=opts.map((x,j)=>{
+    const logo=showImg(x.logo),u=safeUrl(x.url)||fallback;
+    return `<li class="cmprow ${j===0?"best":""}">
+      <span class="plogo">${logo?`<img src="${esc(logo)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:`<span aria-hidden="true">${esc(x.provider.trim()[0]||"?")}</span>`}</span>
+      <span class="pname"><b>${esc(x.provider)}</b>${x.official===true?'<span class="tag off">Offiziell</span>':""}${j===0?'<span class="tag cheap">Günstigster</span>':""}</span>
+      <span class="pprice"><b class="num">${eur(k==="flug"?x.price:cmpTotal(t,x))}</b>${k!=="flug"&&x.perNight!=null?`<span class="tiny muted">${eur(x.perNight)}/Nacht</span>`:""}</span>
+      <a class="btn sm" href="${esc(u)}" target="_blank" rel="noopener" title="${safeUrl(x.url)?`Angebot bei ${esc(x.provider)}`:"Suche mit deinen Reisedaten, dort den Anbieter wählen"}">Zum Anbieter ${ICON.ext}</a>
+    </li>`;}).join("");
+  return `<div class="cmp">${err}
+    ${cheap!=null?`<div class="cmpnote">${ICON.spark}<span>Günstiger bei <b>${esc(best.provider)}</b>: ${eur(cheap)}${k!=="flug"&&isNum(o.per_night)&&best.perNight!=null?" pro Nacht":""}</span></div>`:""}
+    <div class="cmphead"><button class="btn sm ghost" ${attrs} aria-expanded="${open}">${open?"Anbieter ausblenden":`${opts.length} Anbieterpreise anzeigen`}</button><span class="tiny muted">${data.demo?"Beispielpreise":stand(data.fetchedAt)}</span></div>
+    ${open?(opts.length?`<ul class="cmplist">${rows}</ul>`:`<div class="tiny muted">Keine Anbieter mit Preis gefunden.</div>`):""}
+  </div>`;
+}
+
 /* ---------- Beispieldaten (ohne eingerichteten Server) ---------- */
 function demoImg(seed,label){
   const hues=[195,28,160,345,210,45,280];const h=hues[seed%hues.length];
@@ -318,7 +409,7 @@ function demoExplore(s){
 }
 
 /* ---------- UI-Zustand (nicht gespeichert) ---------- */
-const UI={search:{},flSort:"best",flDirect:false,htSort:"best",htMax:0,htRating:0,acRating:0,imgIdx:{},ex:{}};
+const UI={search:{},flSort:"best",flDirect:false,htSort:"best",htMax:0,htRating:0,acRating:0,imgIdx:{},ex:{},cmp:{}};
 
 /* ---------- Routing ---------- */
 // Die aktuelle Seite steht in der Adresse (z. B. #/reise/abc/unterkunft). So landet man nach dem
@@ -467,6 +558,7 @@ function dealsBlock(t){
         <span class="info"><span class="eyebrow">Günstigster Flug</span><b class="name">${esc(airlines||"Flug")}</b><span class="small muted num">${esc(hm(f.dep))} – ${esc(hm(l.arr))} · ${stops?`${stops} Stopp`:"direkt"}</span></span>
         <span class="price"><b class="num">${eur(o.price)}</b><span class="tiny muted">hin und zurück</span></span>
         <span class="actions"><a class="btn sm primary" href="${esc(flightUrl(t))}" target="_blank" rel="noopener">Ansehen ${ICON.ext}</a>${saveBtn(t,"flug",o._i,saved)}</span>
+        <div class="dealcmp">${cmpBlock(t,"flug",o,o._i)}</div>
       </div>`);
     }
   }else rows.push(`<div class="deal none"><span class="thumb">${ICON.flug}</span><span class="info"><span class="small muted">Flüge noch nicht gesucht.</span></span><span class="actions"><button class="btn sm" data-live="flug" data-trip="${esc(t.id)}">${ICON.search}Flüge suchen</button></span></div>`);
@@ -481,6 +573,7 @@ function dealsBlock(t){
         <span class="info"><span class="eyebrow">Beste Unterkunft</span><b class="name">${esc(o.name)}</b><span class="small muted">${o.rating?`<span class="rt">${ICON.star}${rateTxt(o.rating)}</span> · `:""}${esc(o.type||"Unterkunft")}</span></span>
         <span class="price"><b class="num">${eur(pn?o.per_night:o.total)}</b><span class="tiny muted">${pn?(isNum(o.total)?`pro Nacht · ${eur(o.total)} gesamt`:"pro Nacht"):"gesamt"}</span></span>
         <span class="actions"><a class="btn sm primary" href="${esc(hotelUrl(t,o))}" target="_blank" rel="noopener">Ansehen ${ICON.ext}</a>${saveBtn(t,"unterkunft",o._i,saved)}</span>
+        <div class="dealcmp">${cmpBlock(t,"unterkunft",o,o._i)}</div>
       </div>`);
     }
   }else rows.push(`<div class="deal none"><span class="thumb">${ICON.unterkunft}</span><span class="info"><span class="small muted">Unterkünfte noch nicht gesucht.</span></span><span class="actions"><button class="btn sm" data-live="unterkunft" data-trip="${esc(t.id)}">${ICON.search}Suchen</button></span></div>`);
@@ -679,6 +772,7 @@ function flightCard(t,o,i){
       ${link?`<a class="btn primary" href="${esc(link)}" target="_blank" rel="noopener" title="Öffnet die Suche mit deinen Reisedaten bei Google Flüge. Dort siehst du die Anbieter und kannst buchen.">Ansehen ${ICON.ext}</a>`:""}
       <button class="btn ${saved?"saved":""}" data-save="flug" data-i="${i}" aria-pressed="${saved}">${saved?ICON.star:ICON.starO}${saved?"Gemerkt":"Merken"}</button>
     </div>
+    ${cmpBlock(t,"flug",o,i)}
   </article>`;
 }
 
@@ -735,6 +829,7 @@ function hotelCard(t,o){
         <button class="btn ${saved?"saved":""}" data-save="unterkunft" data-i="${o._i}" aria-pressed="${saved}">${saved?ICON.star:ICON.starO}${saved?"Gemerkt":"Merken"}</button>
       </div>
       <a class="textlink" href="${esc(bk)}" target="_blank" rel="noopener" title="Diese Unterkunft mit deinen Reisedaten bei Booking.com">Bei Booking.com ansehen ${ICON.ext}</a>
+      ${cmpBlock(t,"unterkunft",o,o._i)}
     </div>
   </article>`;
 }
@@ -923,6 +1018,7 @@ function bind(){
   $$("[data-htrating]").forEach(b=>b.onclick=()=>{UI.htRating=+b.dataset.htrating;render();});
   const r=$("#htMax");if(r){r.oninput=()=>{$("#htMaxV").textContent=eur(+r.value);};r.onchange=()=>{UI.htMax=+r.value>=+r.max?0:+r.value;render();};}
   $$("[data-img]").forEach(b=>b.onclick=()=>{const k=b.dataset.img,n=+b.dataset.n;UI.imgIdx[k]=((UI.imgIdx[k]||0)+ +b.dataset.d+n)%n;render();});
+  $$("[data-cmp]").forEach(b=>b.onclick=()=>cmpClick(b.dataset.trip,b.dataset.cmp,+b.dataset.i));
   $$("[data-save]").forEach(b=>b.onclick=()=>toggleSave(b.dataset.save,+b.dataset.i,b.dataset.trip));
   $$("[data-status]").forEach(s=>s.onchange=()=>{const t=trip(view.id);const i=t.items[s.dataset.part].find(x=>x.id===s.dataset.status);i.status=s.value;save();render();});
   $$("[data-addr]").forEach(s=>s.onchange=()=>{const t=trip(view.id);const i=t.items.unterkunft.find(x=>x.id===s.dataset.addr);i.address=s.value.trim();save();});
@@ -964,6 +1060,9 @@ function toggleSave(k,i,tid){
   }else{
     item={name:o.name,price:o.total??"",url:hotelUrl(t,o),note:[o.type,o.rating?`★ ${o.rating}`:"",o.per_night!=null?`${eur(o.per_night)}/Nacht`:""].filter(Boolean).join(" · "),image:(o.images&&o.images[0])||o.image||"",address:""};
   }
+  // Nach einem Preisvergleich: günstigsten Anbieter übernehmen
+  const b=k!=="aktivitaeten"&&cmpBest(t,k,o);
+  if(b){item.price=k==="flug"?b.price:cmpTotal(t,b);const u=safeUrl(b.url);if(u)item.url=u;item.note=[item.note,`Günstigster Anbieter: ${b.provider}`].filter(Boolean).join(" · ");}
   t.items[k].push({id:uid(),ref:id,status:"fav",...item});
   save();render();
   toast(view.name==="home"?"Gemerkt. Du findest es in der Reise unter „Gemerkt“.":k==="aktivitaeten"?"Als Idee gemerkt. Du findest es unten unter „Gemerkt“.":"Gemerkt. Du findest es unten unter „Gemerkt“.");

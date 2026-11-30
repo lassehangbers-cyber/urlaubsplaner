@@ -357,3 +357,28 @@ td:first-child{white-space:nowrap;color:var(--muted);width:1%;padding-right:16px
 @keyframes sh{to{background-position:-200% 0}}
 .toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:520px;margin:0 auto;z-index:20;background:var(--ink);color:#fff;border-radius:var(--radius-sm);padding:14px 16px;box-shadow:0 4px 16px rgb(31 42 55 / .18)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* ---------- Preisvergleich je Angebot ---------- */
+.cmp{display:grid;gap:8px;border-top:1px dashed var(--line);padding-top:10px;margin-top:4px}
+.cmp .skel.sm{height:44px}
+.cmpgo,.cmphead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cmphead .tiny{margin-left:auto}
+.cmpnote{display:flex;align-items:center;gap:8px;font-size:.88rem;background:var(--sun-soft);border-radius:var(--radius-sm);padding:8px 10px}
+.cmpnote svg{width:15px;height:15px;color:#9A6B12;flex:none}
+.cmplist{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.cmprow{display:grid;grid-template-columns:32px 1fr auto;gap:6px 10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface)}
+.cmprow.best{border-color:var(--accent);background:var(--accent-soft)}
+.plogo{width:32px;height:32px;border-radius:8px;background:var(--surface-2);display:grid;place-items:center;overflow:hidden;font-weight:700;color:var(--accent-dark)}
+.plogo img{width:100%;height:100%;object-fit:contain}
+.pname{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}
+.pname b{overflow-wrap:anywhere}
+.pname .tag{font-size:.7rem;padding:1px 7px;border-radius:999px;font-weight:600}
+.pname .tag.off{background:var(--surface-2);border:1px solid var(--line);color:var(--ink)}
+.pname .tag.cheap{background:var(--accent);color:var(--accent-ink)}
+.pprice{display:grid;justify-items:end;line-height:1.2}
+.cmprow .btn{grid-column:1/-1;justify-self:stretch}
+/* Die Karten sind auch auf großen Bildschirmen schmal, deshalb steht „Zum Anbieter“ immer in einer eigenen Zeile */
+.cmprow>*{min-width:0}
+.cmprow strong,.cmprow b{overflow-wrap:anywhere}
+.dealcmp{grid-column:1/-1}
+.dealcmp:empty{display:none}
