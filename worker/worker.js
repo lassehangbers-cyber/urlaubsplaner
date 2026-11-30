@@ -2,6 +2,14 @@
 // Leitet Suchen an SerpApi weiter, damit der API-Schlüssel nicht im öffentlichen Code steht.
 // Einrichtung: siehe ../SETUP.md
 //
+// Endpunkte (alle GET, jede Suche ohne Zwischenspeicher-Treffer zählt als 1 SerpApi-Suche):
+//   /flights  ?from=DUS&to=PMI&out=JJJJ-MM-TT&ret=JJJJ-MM-TT&adults=1..9[&departure_token=…]
+//   /hotels   ?q=Ort&in=JJJJ-MM-TT&out=JJJJ-MM-TT&adults=1..9[&sort=3|8|13]
+//   /explore  ?from=DUS&month=0..12&duration=1|2|3&adults=1..9   (Reiseziele ab einem Flughafen)
+//   /places   ?q=Suchtext&kind=aktivitaeten|parken|transfer      (Orte aus Google Maps)
+//   /ping     Verbindungstest, keine Suche
+//   Optional bei allen Suchen: &fresh=1 umgeht den Zwischenspeicher.
+//
 // Benötigte Einstellungen im Worker (Settings → Variables and Secrets):
 //   SERPAPI_KEY     (Secret)  dein Schlüssel von serpapi.com
 //   ALLOWED_ORIGIN  (Text)    optional, Standard: https://lassehangbers-cyber.github.io
@@ -32,6 +40,8 @@ export default {
     try {
       if (url.pathname === "/flights") params = flightParams(p);
       else if (url.pathname === "/hotels") params = hotelParams(p);
+      else if (url.pathname === "/explore") params = exploreParams(p);
+      else if (url.pathname === "/places") params = placesParams(p);
       else if (url.pathname === "/ping") return json({ ok: true }, 200, cors);
       else return json({ error: "Unbekannter Pfad." }, 404, cors);
     } catch (e) {
@@ -64,7 +74,13 @@ export default {
     if (!res.ok || data.error) {
       return json({ error: data.error || `SerpApi antwortet mit Status ${res.status}.` }, 502, cors);
     }
-    const slim = url.pathname === "/flights" ? slimFlights(data) : slimHotels(data);
+    const slimmer = { "/flights": slimFlights, "/hotels": slimHotels, "/explore": slimExplore, "/places": slimPlaces }[url.pathname];
+    let slim;
+    try {
+      slim = slimmer(data);
+    } catch (e) {
+      return json({ error: "Die Antwort der Suche (SerpApi) war unerwartet aufgebaut. Bitte später nochmal versuchen." }, 502, cors);
+    }
     const body = JSON.stringify({ ...slim, fetchedAt: new Date().toISOString() });
     const out = new Response(body, {
       headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
@@ -134,6 +150,93 @@ function hotelParams(p) {
   const sort = p.get("sort");
   if (["3", "8", "13"].includes(sort)) q.sort_by = sort;
   return q;
+}
+
+// Reiseziele entdecken: günstige Ziele ab einem Flughafen, ohne festes Ziel und ohne feste Daten
+function exploreParams(p) {
+  const month = parseInt(p.get("month") || "0", 10);
+  if (!(month >= 0 && month <= 12)) throw new Error("Monat muss zwischen 0 (nächste 6 Monate) und 12 liegen.");
+  const duration = p.get("duration") || "2";
+  if (!["1", "2", "3"].includes(duration)) throw new Error("Reisedauer muss Wochenende (1), eine Woche (2) oder zwei Wochen (3) sein.");
+  const q = {
+    engine: "google_travel_explore",
+    departure_id: need(p, "from", IATA, "Abflughafen"),
+    travel_duration: duration,
+    type: "1",
+    adults: adults(p),
+    currency: "EUR",
+    hl: "de",
+    gl: "de",
+  };
+  // Bewusst KEINE outbound_date/return_date: Monat + Reisedauer ersetzen feste Daten.
+  // Monat 0 ist bei SerpApi der Standard (nächste 6 Monate) und wird deshalb weggelassen.
+  if (month > 0) q.month = String(month);
+  return q;
+}
+
+// Orte aus Google Maps (Aktivitäten, Parkplätze, Transfers). "kind" dient nur der Einordnung in der App.
+function placesParams(p) {
+  const qtext = (p.get("q") || "").trim();
+  if (qtext.length < 2 || qtext.length > 120) throw new Error("Bitte einen Suchbegriff mit 2 bis 120 Zeichen angeben.");
+  const kind = p.get("kind") || "aktivitaeten";
+  if (!["aktivitaeten", "parken", "transfer"].includes(kind)) throw new Error("Unbekannte Art der Ortssuche.");
+  // kind wird nur geprüft, nicht an SerpApi geschickt: gleicher Suchtext = gleiches Ergebnis = gleicher Zwischenspeicher
+  return {
+    engine: "google_maps",
+    type: "search",
+    q: qtext,
+    hl: "de",
+    gl: "de",
+  };
+}
+
+// Preis kann als Zahl oder als Text ("123 €") kommen
+function num(v) {
+  if (typeof v === "number" && isFinite(v)) return v;
+  if (typeof v === "string") {
+    const n = parseFloat(v.replace(/[^\d,.]/g, "").replace(/\.(?=\d{3}\b)/g, "").replace(",", "."));
+    return isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function slimExplore(d) {
+  const list = Array.isArray(d.destinations) ? d.destinations : [];
+  const destinations = list
+    .map(x => ({
+      name: x.name || "",
+      country: x.country || "",
+      airport: x.destination_airport?.code || "",
+      start: x.start_date || null,
+      end: x.end_date || x.return_date || null,
+      price: num(x.flight_price ?? x.extracted_flight_price ?? x.price),
+      duration: x.flight_duration ?? null,
+      stops: x.number_of_stops ?? null,
+      airline: x.airline || "",
+      image: x.thumbnail || "",
+    }))
+    .filter(x => x.airport && x.price != null)
+    .sort((a, b) => a.price - b.price)
+    .slice(0, 30);
+  return { destinations };
+}
+
+function slimPlaces(d) {
+  let list = Array.isArray(d.local_results) ? d.local_results : [];
+  // Bei eindeutigem Treffer liefert SerpApi nur einen einzelnen Ort
+  if (!list.length && d.place_results && typeof d.place_results === "object") list = [d.place_results];
+  const places = list.slice(0, 20).map(x => ({
+    name: x.title || "",
+    type: (Array.isArray(x.type) ? x.type[0] : x.type) || (Array.isArray(x.types) ? x.types[0] : "") || "",
+    rating: x.rating ?? null,
+    reviews: x.reviews ?? null,
+    address: x.address || "",
+    image: x.thumbnail || "",
+    website: x.website || "",
+    placeId: x.place_id || "",
+    gps: x.gps_coordinates || null,
+  }));
+  return { places };
 }
 
 function slimFlights(d) {
