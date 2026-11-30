@@ -39,7 +39,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const enc=encodeURIComponent;
 const uid=()=>Math.random().toString(36).slice(2,10);
 const eur=n=>n==null||n===""?"—":Math.round(n).toLocaleString("de-DE")+" €";
-const fmtD=d=>d?d.split("-").reverse().join("."):"";
+const fmtD=d=>d?esc(String(d).split("-").reverse().join(".")):"";
 const nights=t=>Math.max(1,Math.round((Date.parse(t.end)-Date.parse(t.start))/864e5)||1);
 const cityOf=code=>AIRPORTS[code]||code;
 const place=t=>t.place||cityOf(t.to);
@@ -52,7 +52,12 @@ const timeAgo=iso=>{const m=Math.round((Date.now()-Date.parse(iso))/60000);retur
 /* ---------- Speicher ---------- */
 const KEY="urlaubsplaner.v1";
 let DB={trips:[],settings:{}};
-function load(){try{const d=JSON.parse(localStorage.getItem(KEY)||"null");if(d&&Array.isArray(d.trips)){DB=d;DB.settings=DB.settings||{};}}catch(e){}}
+function load(){try{const d=JSON.parse(localStorage.getItem(KEY)||"null");if(d&&Array.isArray(d.trips)){
+  // Kaputte Einträge (z. B. aus einem früheren Import) aussortieren, statt die ganze App lahmzulegen
+  const ids=new Set();
+  d.trips=d.trips.map(raw=>{const t=cleanTrip(raw);if(!t||ids.has(t.id))return null;ids.add(t.id);if(raw.results&&typeof raw.results==="object")t.results=raw.results;return t;}).filter(Boolean);
+  DB=d;DB.settings=d.settings&&typeof d.settings==="object"?d.settings:{};
+  if(typeof DB.settings.api!=="string"||!/^https:\/\//.test(DB.settings.api))delete DB.settings.api;}}catch(e){}}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(DB));}catch(e){
   // Speicher voll: zuerst zwischengespeicherte Suchergebnisse verwerfen
   DB.trips.forEach(t=>delete t.results);try{localStorage.setItem(KEY,JSON.stringify(DB));}catch(e2){toast("Speichern im Browser hat nicht geklappt. Exportiere deine Daten zur Sicherheit.");}}}
@@ -193,7 +198,7 @@ function homeView(){
   ${mode}
   ${trips.length?`<div class="trips">${trips.map(t=>{
     const done=activeParts(t).filter(p=>partState(t,p.k)==="booked").length;
-    return `<button class="trip" data-open="${t.id}">
+    return `<button class="trip" data-open="${esc(t.id)}">
       <span class="eyebrow">${fmtD(t.start)} – ${fmtD(t.end)} · ${nights(t)} Nächte</span>
       <span class="route"><span class="code" style="font-size:1.4rem">${esc(t.from)}</span><span class="arrow">✈</span><span class="code" style="font-size:1.4rem">${esc(t.to)}</span></span>
       <h3>${esc(t.name||place(t))}</h3>
@@ -316,6 +321,7 @@ function flightCard(t,o,i){
     </div>
     <div class="price"><span class="p">${eur(o.price)}</span><span class="tiny muted">hin und zurück, laut Google</span></div>
     <div class="actions">${o.best?'<span class="tag" style="margin-right:auto">Empfohlen</span>':""}
+      ${flightUrl(t)?`<a class="btn sm ghost" href="${esc(flightUrl(t))}" target="_blank" rel="noopener" title="Öffnet die Suche mit deinen Reisedaten bei Google Flüge. Dort siehst du die Anbieter und kannst buchen.">Zum Angebot ${ICON.ext}</a>`:""}
       <button class="btn sm ${saved?"saved":""}" data-save="flug" data-i="${i}">${ICON.star}${saved?"Gemerkt":"Merken"}</button>
     </div>
   </div>`;
@@ -354,7 +360,7 @@ function hotelCard(t,o){
   const id=offerId("unterkunft",o),saved=(t.items.unterkunft||[]).some(x=>x.ref===id);
   const imgs=(o.images&&o.images.length?o.images:[o.image]).filter(Boolean).map(u=>u.startsWith("data:")?u:safeUrl(u)).filter(Boolean);
   const k=t.id+id,idx=(UI.imgIdx[k]||0)%Math.max(1,imgs.length);
-  const link=safeUrl(o.link);
+  const link=hotelUrl(t,o),bk=bookingUrl(t,o);
   return `<article class="ht ${saved?"saved":""}">
     <div class="img">${imgs.length?`<img src="${esc(imgs[idx])}" alt="${esc(o.name)}" loading="lazy" referrerpolicy="no-referrer">`:""}
       ${o.rating?`<span class="rate">★ ${String(o.rating).replace(".",",")}${o.reviews?` <span class="muted" style="font-weight:400">(${o.reviews.toLocaleString("de-DE")})</span>`:""}</span>`:""}
@@ -366,10 +372,19 @@ function hotelCard(t,o){
       ${o.amenities&&o.amenities.length?`<div class="am">${o.amenities.slice(0,4).map(a=>`<span>${esc(a)}</span>`).join("")}</div>`:""}
       <div class="foot">
         <div><span class="p">${eur(o.total)}</span><div class="tiny muted">${o.per_night!=null?`${eur(o.per_night)} pro Nacht`:"gesamt"}</div></div>
-        <div class="row" style="gap:6px">${link?`<a class="btn sm ghost" href="${esc(link)}" target="_blank" rel="noopener" aria-label="Website öffnen">${ICON.ext}</a>`:""}<button class="btn sm ${saved?"saved":""}" data-save="unterkunft" data-i="${o._i}">${ICON.star}${saved?"Gemerkt":"Merken"}</button></div>
+        <button class="btn sm ${saved?"saved":""}" data-save="unterkunft" data-i="${o._i}">${ICON.star}${saved?"Gemerkt":"Merken"}</button>
       </div>
+      <div class="row" style="gap:6px"><a class="btn sm ghost" href="${esc(link)}" target="_blank" rel="noopener" title="${o.link?"Website der Unterkunft":"Unterkunft bei Google mit Preisen der Anbieter"}">Zum Angebot ${ICON.ext}</a><a class="btn sm ghost" href="${esc(bk)}" target="_blank" rel="noopener" title="Diese Unterkunft mit deinen Reisedaten bei Booking.com">Booking ${ICON.ext}</a></div>
     </div>
   </article>`;
+}
+/* Links zu einzelnen Angeboten */
+function flightUrl(t){const d=results(t,"flug");return safeUrl(d&&d.url)||searchLinks(t,"flug")[0][1];}
+function hotelUrl(t,o){
+  return safeUrl(o.link)||`https://www.google.com/travel/search?hl=de&gl=de&q=${enc(`${o.name} ${place(t)}`)}&checkin=${t.start}&checkout=${t.end}&adults=${t.pax}`;
+}
+function bookingUrl(t,o){
+  return `https://www.booking.com/searchresults.de.html?ss=${enc(`${o.name}, ${place(t)}`)}&checkin=${t.start}&checkout=${t.end}&group_adults=${t.pax}&no_rooms=1`;
 }
 function offerId(k,o){return k==="flug"?"f:"+o.legs.map(l=>(l.number||"")+(l.dep||"")).join("/"):"h:"+(o.token||o.name);}
 
@@ -406,17 +421,17 @@ function savedBlock(t,k){
 }
 function candView(i,k){
   const u=safeUrl(i.url),img=i.image&&(i.image.startsWith("data:")?i.image:safeUrl(i.image));
-  return `<div class="cand ${i.status}">
+  return `<div class="cand ${esc(i.status)}">
     ${img?`<img class="thumb ${i.imageIsLogo?"logo":""}" src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:`<div class="thumb" style="display:grid;place-items:center;color:var(--muted)">${ICON[k]}</div>`}
     <div style="min-width:0"><h3>${esc(i.name)}</h3>
       ${i.note?`<p class="muted small">${esc(i.note)}</p>`:""}
-      ${i.address!==undefined&&k==="unterkunft"?`<input class="small" data-addr="${i.id}" placeholder="Adresse eintragen" value="${esc(i.address||"")}" style="margin-top:4px;padding:5px 8px">`:""}
+      ${i.address!==undefined&&k==="unterkunft"?`<input class="small" data-addr="${esc(i.id)}" placeholder="Adresse eintragen" value="${esc(i.address||"")}" style="margin-top:4px;padding:5px 8px">`:""}
     </div>
     <div class="price">${eur(i.price)}</div>
     <div class="actions">
-      <select aria-label="Status" data-status="${i.id}" data-part="${k}">${Object.entries(STATUS).map(([v,l])=>`<option value="${v}" ${i.status===v?"selected":""}>${l}</option>`).join("")}</select>
+      <select aria-label="Status" data-status="${esc(i.id)}" data-part="${k}">${Object.entries(STATUS).map(([v,l])=>`<option value="${v}" ${i.status===v?"selected":""}>${l}</option>`).join("")}</select>
       ${u?`<a class="btn sm" href="${esc(u)}" target="_blank" rel="noopener">Zum Angebot ${ICON.ext}</a>`:""}
-      <button class="btn sm ghost danger" data-del="${i.id}" data-part="${k}">Entfernen</button>
+      <button class="btn sm ghost danger" data-del="${esc(i.id)}" data-part="${k}">Entfernen</button>
     </div>
   </div>`;
 }
@@ -472,7 +487,12 @@ function bind(){
     if(b.dataset.confirm!=="1"){b.dataset.confirm="1";b.textContent="Wirklich entfernen?";return;}
     const t=trip(view.id);t.items[b.dataset.part]=t.items[b.dataset.part].filter(x=>x.id!==b.dataset.del);save();render();});
   const tf=$("#tripForm");if(tf)tf.onsubmit=saveTrip;
-  const sf=$("#setForm");if(sf)sf.onsubmit=e=>{e.preventDefault();DB.settings.api=$("#s_api").value.trim();save();$("#setMsg").textContent="Gespeichert.";};
+  const sf=$("#setForm");if(sf)sf.onsubmit=e=>{e.preventDefault();
+    const v=$("#s_api").value.trim().replace(/\/+$/,""),msg=$("#setMsg");
+    if(v&&!/^https:\/\//.test(v)){msg.textContent="Bitte eine Adresse eintragen, die mit https:// beginnt.";return;}
+    // Nur speichern, wenn sie von config.js abweicht. Sonst gilt immer die aktuelle Adresse aus config.js.
+    if(!v||v===(window.URLAUB_API||"").replace(/\/+$/,""))delete DB.settings.api;else DB.settings.api=v;
+    save();msg.textContent="Gespeichert.";};
   const af=$("#addForm");if(af)af.onsubmit=e=>{e.preventDefault();
     const name=$("#a_name").value.trim();if(!name){$("#a_name").focus();return;}
     const t=trip(view.id),k=af.dataset.part,p=$("#a_price").value;
@@ -493,7 +513,7 @@ function toggleSave(k,i){
     const airlines=[...new Set(o.legs.map(x=>x.airline).filter(Boolean))].join(", ");
     item={name:`${airlines}, ${hm(f.dep)}–${hm(l.arr)}${o.layovers.length?`, ${o.layovers.length} Stopp`:", direkt"}`,price:o.price??"",url:safeUrl(data.url),note:`Hinflug ${fmtD((f.dep||"").slice(0,10))} · ${dur(o.total_duration)} · Preis hin und zurück`,image:o.airline_logo||f.logo||"",imageIsLogo:true};
   }else{
-    item={name:o.name,price:o.total??"",url:safeUrl(o.link)||safeUrl(data.url),note:[o.type,o.rating?`★ ${o.rating}`:"",o.per_night!=null?`${eur(o.per_night)}/Nacht`:""].filter(Boolean).join(" · "),image:(o.images&&o.images[0])||o.image||"",address:""};
+    item={name:o.name,price:o.total??"",url:hotelUrl(t,o),note:[o.type,o.rating?`★ ${o.rating}`:"",o.per_night!=null?`${eur(o.per_night)}/Nacht`:""].filter(Boolean).join(" · "),image:(o.images&&o.images[0])||o.image||"",address:""};
   }
   t.items[k].push({id:uid(),ref:id,status:"fav",...item});
   save();render();toast("Gemerkt. Du findest es unten unter „Gemerkt“.");
@@ -535,11 +555,37 @@ function exportData(){
 }
 function importData(e){
   const f=e.target.files[0];if(!f)return;
+  e.target.value="";
   const r=new FileReader();
   r.onload=()=>{try{const d=JSON.parse(r.result);if(!d||!Array.isArray(d.trips))throw 0;
-      const ids=new Set(DB.trips.map(t=>t.id));let n=0;d.trips.forEach(t=>{if(!ids.has(t.id)){DB.trips.push(t);n++;}});save();render();toast(`${n} Reise(n) importiert.`);}
+      const ids=new Set(DB.trips.map(t=>t.id));let n=0,bad=0;
+      d.trips.forEach(raw=>{const t=cleanTrip(raw);if(!t){bad++;return;}if(ids.has(t.id))return;ids.add(t.id);DB.trips.push(t);n++;});
+      save();render();toast(`${n} Reise(n) importiert.${bad?` ${bad} fehlerhafte Reise(n) übersprungen.`:""}`);}
     catch(err){toast("Die Datei ließ sich nicht lesen. Bitte eine Exportdatei des Urlaubsplaners wählen.");}};
   r.readAsText(f);
+}
+/* Prüft eine Reise aus einer Datei oder dem Speicher und behält nur gültige Werte */
+const ID_RE=/^[a-z0-9]{1,20}$/,IATA_RE=/^[A-Z]{3}$/,DATE_RE=/^\d{4}-\d{2}-\d{2}$/;
+const str=(v,max)=>typeof v==="string"?v.slice(0,max):"";
+const imgUrl=v=>{const s=str(v,200000);return /^data:image\//.test(s)?s:safeUrl(s.slice(0,2000));};
+function cleanItem(i){
+  if(!i||typeof i!=="object"||typeof i.name!=="string"||!i.name.trim())return null;
+  const p=+i.price;
+  const c={id:ID_RE.test(i.id)?i.id:uid(),name:str(i.name,200),price:i.price===""||i.price==null||!Number.isFinite(p)?"":Math.max(0,p),
+    url:safeUrl(str(i.url,2000)),note:str(i.note,500),status:["idea","fav","booked"].includes(i.status)?i.status:"idea",
+    image:imgUrl(i.image),imageIsLogo:i.imageIsLogo===true};
+  if(typeof i.ref==="string")c.ref=i.ref.slice(0,500);
+  if(i.address!==undefined)c.address=str(i.address,300);
+  return c;
+}
+function cleanTrip(t){
+  if(!t||typeof t!=="object")return null;
+  const from=str(t.from,3).toUpperCase(),to=str(t.to,3).toUpperCase(),start=str(t.start,10),end=str(t.end,10);
+  if(!IATA_RE.test(from)||!IATA_RE.test(to)||!DATE_RE.test(start)||!DATE_RE.test(end)||end<=start)return null;
+  const items={};
+  PARTS.forEach(({k})=>{const l=t.items&&t.items[k];if(Array.isArray(l))items[k]=l.map(cleanItem).filter(Boolean);});
+  return {id:ID_RE.test(t.id)?t.id:uid(),from,to,start,end,place:str(t.place,120),name:str(t.name,120),
+    pax:Math.min(9,Math.max(1,Math.round(+t.pax)||1)),budget:Math.max(0,+t.budget||0),car:t.car===true,items};
 }
 function toast(text){
   $$(".toast").forEach(x=>x.remove());

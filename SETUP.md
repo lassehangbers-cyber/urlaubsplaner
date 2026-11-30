@@ -33,4 +33,4 @@ Damit die Adresse auf allen Geräten automatisch drin ist, kann sie auch in `con
 
 - Der Gratis-Plan von SerpApi hat 250 Suchen im Monat. Jede Flug- oder Hotelsuche zählt als eine.
 - Gleiche Suchen werden 6 Stunden zwischengespeichert und zählen dann nicht erneut. „Neu suchen“ holt frische Preise und zählt als neue Suche.
-- Der Server antwortet nur deiner eigenen Seite (`https://lassehangbers-cyber.github.io`). Läuft die App unter einer anderen Adresse, trag sie im Worker als Variable `ALLOWED_ORIGIN` ein.
+- Der Server antwortet nur deiner eigenen Seite (`https://lassehangbers-cyber.github.io`). Läuft die App unter einer anderen Adresse, trag sie im Worker als Variable `ALLOWED_ORIGIN` ein. Rufst du die Worker-Adresse direkt im Browser auf, kommt deshalb „Diese Seite darf den Server nicht nutzen“. Das ist richtig so, teste die Verbindung über **Verbindung testen** in der App.
